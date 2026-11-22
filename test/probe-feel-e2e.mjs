@@ -46,15 +46,20 @@ try {
     const r = await call("eye_drive", { app: app.pid, wing: `"${name}" tap`, steps: [{ op: "wait", ms: wait }], end: true });
     if (first) { first = false; want("the probe went in by itself", /probe inside Springy/.test(r.t)); }
     want(`pressed the ${name} button`, /● tap at .* on Button/.test(r.t) && !/WING STOPPED/.test(r.t));
-    const at = r.t.indexOf("FROM INSIDE THE APP");
-    want(`${name}: the reply carries the probe's report`, at >= 0);
-    return at >= 0 ? r.t.slice(at) : "";
+    // The probe's report is one entry of the menu: found by asking for it, then opened, like an agent would.
+    const id = (await call("eye_report", { find: "from inside the app" })).t.match(/^ +(X\d+) +from inside the app/m)?.[1];
+    const rep = id ? (await call("eye_report", { open: id })).t : "";
+    const ms = (await call("eye_report", { open: "M" })).t;
+    const opened = [];
+    for (const [, m] of ms.matchAll(/^ +(M\d+) /gm)) opened.push((await call("eye_report", { open: m })).t);
+    want(`${name}: the menu holds the probe's report`, /from inside the app \(the probe's report\)/.test(rep));
+    return [rep, ms, ...opened].join("\n");
   };
 
   let t = await press("Spring", 1600);
   want("Spring: the declared CASpringAnimation is quoted", /declared: CASpringAnimation on bounds\.size\.width/.test(t));
-  want(`Spring: declared stiffness ≈ 157.91 (got ${num(t, /declared: CASpringAnimation[^\n]*stiffness ([\d.]+)/)})`, near(num(t, /declared: CASpringAnimation[^\n]*stiffness ([\d.]+)/), 157.91, 0.02));
-  want(`Spring: declared damping ≈ 12.57 (got ${num(t, /declared: CASpringAnimation[^\n]*damping ([\d.]+) =/)})`, near(num(t, /declared: CASpringAnimation[^\n]*damping ([\d.]+) =/), 12.57, 0.02));
+  want(`Spring: declared stiffness ≈ 157.91 (got ${num(t, /declared: CASpringAnimation[^\n]*?stiffness ([\d.]+)/)})`, near(num(t, /declared: CASpringAnimation[^\n]*?stiffness ([\d.]+)/), 157.91, 0.02));
+  want(`Spring: declared damping ≈ 12.57 (got ${num(t, /declared: CASpringAnimation[^\n]*?damping ([\d.]+) =/)})`, near(num(t, /declared: CASpringAnimation[^\n]*?damping ([\d.]+) =/), 12.57, 0.02));
   want(`Spring: fitted damping ratio ≈ 0.5 (got ${num(t, /moved by: a SPRING, damping ratio ([\d.]+)/)})`, near(num(t, /moved by: a SPRING, damping ratio ([\d.]+)/), 0.5, 0.02));
   want(`Spring: fitted response ≈ 0.5s (got ${num(t, /moved by: a SPRING[^\n]*response ([\d.]+)s/)})`, near(num(t, /moved by: a SPRING[^\n]*response ([\d.]+)s/), 0.5, 0.02));
   want("Spring: ran as declared", /✓ it ran as declared/.test(t));
@@ -75,7 +80,7 @@ try {
   t = await press("Slide", 1600);
   want("Slide: declared spring on position.x", /declared: CASpringAnimation on position\.x/.test(t));
   want(`Slide: fitted damping ratio ≈ 0.6 (got ${num(t, /moved by: a SPRING, damping ratio ([\d.]+)/)})`, near(num(t, /moved by: a SPRING, damping ratio ([\d.]+)/), 0.6, 0.02));
-  want("Slide: read from x, ran as declared", /layer's own x inside the app/.test(t) && /✓ it ran as declared/.test(t));
+  want("Slide: read from x, ran as declared", /from the layer's own x\b/.test(t) && /✓ it ran as declared/.test(t));
 
   t = await press("Drop", 2600);
   want("Drop: nothing declared", !/declared:/.test(t));
@@ -84,7 +89,7 @@ try {
 
   t = await press("Fade", 1600);
   want("Fade: declared 0.4s easeInOut on opacity", /declared: CABasicAnimation on opacity[^\n]*: 0\.4s, easeInOut/.test(t));
-  want("Fade: read from the layer's opacity", /layer's own opacity inside the app/.test(t));
+  want("Fade: read from the layer's opacity", /from the layer's own opacity\b/.test(t));
   want(`Fade: fitted ≈ 400ms (got ${num(t, /TIMING CURVE over (\d+)ms/)})`, near(num(t, /TIMING CURVE over (\d+)ms/), 400, 12));
   want("Fade: ran as declared", /✓ it ran as declared/.test(t));
 } catch (e) { console.error(e); failed++; }

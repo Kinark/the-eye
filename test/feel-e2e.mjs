@@ -41,7 +41,12 @@ try {
   const only = process.env.FEEL_ONLY?.split(",");
   for (const name of ["Spring", "Smooth", "Ease", "Lerp", "Slide", "Glide", "Grow", "Grow", "Drop", "Fade"].filter((n) => !only || only.includes(n))) {
     // One call: the hand finds the button by its name, presses it, the recording runs on, the session ends.
-    const { t } = await call("eye_drive", { app: app.pid, probe: false, wing: `"${name}" tap`, steps: [{ op: "wait", ms: name === "Drop" ? 2600 : 1600 }], end: true });
+    const end = await call("eye_drive", { app: app.pid, probe: false, wing: `"${name}" tap`, steps: [{ op: "wait", ms: name === "Drop" ? 2600 : 1600 }], end: true });
+    // The session ends in a menu: read what a motion was the way an agent does, by opening it.
+    const ms = (await call("eye_report", { open: "M" })).t, rs = (await call("eye_report", { open: "R" })).t;
+    const opened = [];
+    for (const [, id] of `${ms}\n${rs}`.matchAll(/^ +([MR]\d+) /gm)) opened.push((await call("eye_report", { open: id })).t);
+    const t = [end.t, ms, rs, ...opened].join("\n");
     want(`pressed the ${name} button`, /● tap at .* on Button/.test(t) && !/WING STOPPED/.test(t));
     const line = t.split("\n").find((l) => /moved by:/.test(l)) ?? "";
     if (name === "Spring") {
@@ -51,7 +56,7 @@ try {
       want("Spring: the overshoot was seen", /overshot (1[0-9]|2[0-2])% past its target/.test(t));
     } else if (name === "Smooth") {
       want("Smooth: called a spring", /a SPRING/.test(t));
-      const l = t.split("\n").find((x) => /a SPRING/.test(x)) ?? "";
+      const l = t.split("\n").find((x) => /moved by: a SPRING/.test(x)) ?? "";
       want(`Smooth: damping ratio ≈ 1 (got ${num(l, /damping ratio ([\d.]+)/)})`, near(num(l, /damping ratio ([\d.]+)/), 1, 0.12));
       want(`Smooth: response ≈ 0.4s (got ${num(l, /response ([\d.]+)s/)})`, near(num(l, /response ([\d.]+)s/), 0.4, 0.05));
     } else if (name === "Ease") {
@@ -85,7 +90,7 @@ try {
       want(`Fade: ≈ 400ms (got ${num(line, /over (\d+)ms/)})`, near(num(line, /over (\d+)ms/), 400, 40));
     } else {
       want("Lerp: called a per-frame lerp", /PER-FRAME LERP/.test(t));
-      const l = t.split("\n").find((x) => /PER-FRAME LERP/.test(x)) ?? "";
+      const l = t.split("\n").find((x) => /moved by: a PER-FRAME LERP/.test(x)) ?? "";
       want(`Lerp: factor ≈ 0.12 (got ${num(l, /× ([\d.]+) each frame/)})`, near(num(l, /× ([\d.]+) each frame/), 0.12, 0.03));
     }
   }

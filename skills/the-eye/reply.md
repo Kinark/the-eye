@@ -85,14 +85,14 @@ ends on the same menu. Every thing the run logged has an id: a section letter an
 
 | section | what is in it |
 |---|---|
-| N | what a viewer noticed, worst first (✗ ~ ⚠), each with its why |
+| N | what a viewer noticed, worst first (✗ ~ ⚠), each with its why; on a web page also what it said went wrong (console.error / warn, uncaught exceptions) |
 | R | the facts: answers to presses with their latency, what moved each motion |
-| M | the motions: fps, hitches, worst gap, extent, the engine |
+| M | the motions: what drove each (a SPRING, damping ratio, response · a TIMING CURVE · a PER-FRAME LERP) on its line, fps, hitches, worst gap, extent |
 | S | main-thread stalls the probe measured: how long, the app's own code, the leaf, the stack |
 | F | functions blamed, by main-thread time across the stalls (and Instruments samples with `profile`) |
 | C | CPU and energy: the whole run, then each quarter second (CPU %, mJ, wakeups, GPU mW and window server as root) |
 | A | what the hand did: each press, scroll, gesture, on what and where |
-| E | what the app told accessibility, placed against the presses and the motions |
+| E | what the app told accessibility, each line timed against the press and the motion it fell in |
 | U | the elements on screen as the session ended (role, name, frame, what they sit in, what the hand did there) |
 | L | the layers (or page elements) that moved, by how far, with their place in the layer tree |
 | X | more readings: the probe's own report, the page probe, under the pixels, touches, a command's output |
@@ -104,7 +104,8 @@ ends on the same menu. Every thing the run logged has an id: a section letter an
   stutter, jump, cpu / energy / heavy, function / blame / why, element / button / field, event, tap / press, motion /
   spring, layer / view / tree, slow / latency); most / worst / longest rank by what that section measures, least
   the other way, first / last by time; `after 2s`, `before 3s`, `at 1.2s`, `between 1 and 2s` narrow the time; any
-  other word or "quoted phrase" must appear (a name on screen, a function, a role).
+  other word or "quoted phrase" must appear (a name on screen, a function, a role; a plural finds its singular).
+  "what blocked" / "why" answer with the functions blamed first, by the time they held the main thread.
 - A session still open: the menu is the run so far, and ids can move as it grows.
 
 The tables underneath, for numbers:

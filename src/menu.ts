@@ -92,14 +92,16 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
     }
     a.segments.forEach((g, i) => {
       const engine = s.percepts.find((p) => p.sev === 0 && p.kind === "motion" && (p.from ?? p.t) >= g.start_s - 0.05 && (p.from ?? p.t) <= g.end_s);
+      // What drove it goes on the line itself: the answer most often wanted from a motion, without opening it.
+      const by = (engine?.more ?? []).map((l) => l.trim()).find((l) => l.startsWith("moved by:"))?.replace(/^moved by: /, "").split(" — ")[0];
       add("M", { kind: "motion", t: g.start_s, t1: g.end_s,
-        title: `motion ${i + 1}: ${at(g.start_s)}–${at(g.end_s)} (${ms(g.duration_ms)}) · ${g.fps.toFixed(0)} fps of ${a.refresh_hz} · ${g.hitches} hitch${g.hitches === 1 ? "" : "es"}${g.long_hitches ? ` (${g.long_hitches} long)` : ""} · worst gap ${ms(g.gap_max_ms)}`,
+        title: `motion ${i + 1}: ${at(g.start_s)}–${at(g.end_s)} (${ms(g.duration_ms)}) · ${by ? `${cut(by.split("): ")[0] + (by.includes("): ") ? ")" : ""), 100)} · ` : ""}${g.fps.toFixed(0)} fps of ${a.refresh_hz} · ${g.hitches} hitch${g.hitches === 1 ? "" : "es"}${g.long_hitches ? ` (${g.long_hitches} long)` : ""} · worst gap ${ms(g.gap_max_ms)}`,
         body: [
           ...(engine?.more ?? []).filter((l) => /moved by|or equally/.test(l)).map((l) => l.trim()),
           `frames: ${g.new_frames} new, ${g.stalled_refreshes} refreshes with nothing new (${g.stall_pct}%), gap p50 ${ms(g.gap_p50_ms)} · p95 ${ms(g.gap_p95_ms)} · max ${ms(g.gap_max_ms)}`,
           `extent: width ${g.extent.w_from}→${g.extent.w_to}pt (${g.extent.w_min}…${g.extent.w_max}), height ${g.extent.h_from}→${g.extent.h_to}pt (${g.extent.h_min}…${g.extent.h_max}) · ${g.velocity_jumps} abrupt speed change${g.velocity_jumps === 1 ? "" : "s"}`,
         ].filter(Boolean),
-        rank: { ms: g.duration_ms, stutter: g.hitches + 2 * g.long_hitches + g.velocity_jumps + g.stall_pct / 10, sev: g.long_hitches ? 2 : g.hitches ? 1 : 0 }, tags: "motion animation" });
+        rank: { ms: g.duration_ms, stutter: g.hitches + 2 * g.long_hitches + g.velocity_jumps + g.stall_pct / 10, sev: g.long_hitches ? 2 : g.hitches ? 1 : 0 }, tags: `motion animation ${by ?? ""}` });
     });
     if (s.under?.length) add("X", { kind: "under", title: `under the pixels: ${cut(s.under[1] ?? s.under[0], 90)}`, body: s.under, rank: {}, tags: "commits window server frames gpu render" });
     if (s.said?.silent) notes.push(s.said.silent);
@@ -114,13 +116,15 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
     const t = rec(x.t);
     const share = (v: [string, number][]) => { const by = new Map<string, number>(); for (const [f, c] of v) { const k = sym(f, 90, true); by.set(k, (by.get(k) ?? 0) + c); } return [...by].sort((p, q) => q[1] - p[1]); };
     const app = share(x.app), leaf = share(x.leaf);
+    // A native stall counts samples (n of them); a page's long frame has no samples, its entries are ms of script.
+    const part = (c: number) => (x.n ? c / x.n : c / Math.max(1, x.ms));
     const who = app[0]?.[0] ?? leaf[0]?.[0] ?? (x.lines?.[0] ?? "");
     const e = add("S", { kind: "stall", t, t1: t + x.ms / 1000,
       title: `main thread ${x.ongoing ? "STILL blocked after" : "blocked"} ${ms(x.ms)} at ${at(t)}${who ? ` · ${cut(sym(who, 70), 70)}` : x.n ? "" : " (too short to sample)"}`,
       body: [
-        `${x.n} sample${x.n === 1 ? "" : "s"}`,
-        app.length ? `the app's own code: ${app.slice(0, 5).map(([f, c]) => `${sym(f, 70)} ${Math.round((100 * c) / Math.max(1, x.n))}%`).join(" · ")}` : "",
-        leaf.length ? `where it was (leaf): ${leaf.slice(0, 4).map(([f, c]) => `${sym(f, 70)} ${Math.round((100 * c) / Math.max(1, x.n))}%`).join(" · ")}` : "",
+        x.n ? `${x.n} sample${x.n === 1 ? "" : "s"}` : "",
+        app.length ? `the app's own code: ${app.slice(0, 5).map(([f, c]) => `${sym(f, 70)} ${Math.round(100 * Math.min(1, part(c)))}%`).join(" · ")}` : "",
+        leaf.length ? `where it was (leaf): ${leaf.slice(0, 4).map(([f, c]) => `${sym(f, 70)} ${Math.round(100 * Math.min(1, part(c)))}%`).join(" · ")}` : "",
         ...(x.lines ?? []),
         x.stack.length ? "stack (innermost first):" : "",
         ...x.stack.slice(0, 24).map((f) => `  ${sym(f, 110, true)}`),
@@ -128,7 +132,7 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
       rank: { ms: x.ms, samples: x.n, sev: x.ms >= 100 ? 3 : x.ms >= 50 ? 2 : 1 }, tags: `stall freeze blocked hang main thread ${who}` });
     for (const [list, lib] of [[app, false], [leaf, true]] as const) for (const [f, c] of list) {
       const k = `${lib ? "L" : "A"}${f}`, cur = fn.get(k) ?? { ms: 0, n: 0, stalls: [], lib };
-      cur.ms += (x.ms * c) / Math.max(1, x.n); cur.n += c; if (!cur.stalls.includes(e.id)) cur.stalls.push(e.id);
+      cur.ms += x.ms * Math.min(1, part(c)); cur.n += x.n ? c : 0; if (!cur.stalls.includes(e.id)) cur.stalls.push(e.id);
       fn.set(k, cur);
     }
   }
@@ -142,7 +146,7 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
   for (const [k, v] of [...fn].sort((p, q) => q[1].ms - p[1].ms)) {
     const name = k.slice(1);
     add("F", { kind: v.lib ? "leaf" : "app", title: `${sym(name, 90)} — ~${ms(v.ms)} of main-thread blocking in ${v.stalls.length} stall${v.stalls.length === 1 ? "" : "s"}${v.lib ? " (where the thread was)" : " (the app's own code)"}`,
-      body: [`samples: ${v.n} · in ${v.stalls.join(", ")}`, profBy.has(name) ? `in ${Math.round((100 * profBy.get(name)!) / profTotal)}% of all Instruments samples` : ""].filter(Boolean),
+      body: [`${v.n ? `samples: ${v.n} · ` : ""}in ${v.stalls.join(", ")}`, profBy.has(name) ? `in ${Math.round((100 * profBy.get(name)!) / profTotal)}% of all Instruments samples` : ""].filter(Boolean),
       rank: { cpu: v.ms, ms: v.ms, samples: v.n }, tags: `function blame culprit cpu heavy ${v.lib ? "library" : "app code"}` });
   }
   if (profTotal) {
@@ -189,7 +193,7 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
 
   // What the app said.
   const heard = loadSaid(dir, t0Wall);
-  for (const e of heard?.events ?? []) add("E", { kind: e.event, t: e.t, t1: e.last, title: `${at(e.t)} ${cut(e.text, 120)}`, body: [placeSaid(e, segs, acts)].filter(Boolean), rank: { samples: e.n }, tags: "event accessibility announce said value" });
+  for (const e of heard?.events ?? []) add("E", { kind: e.event, t: e.t, t1: e.last, title: `${at(e.t)} ${cut(e.text, 120)}${placeSaid(e, segs, acts) ? ` · ${placeSaid(e, segs, acts)}` : ""}`, body: [], rank: { samples: e.n }, tags: "event accessibility announce said value" });
 
   // The elements on screen: the tree at the end (else at the start), with what the hand did over each.
   const treeFile = ["ax_tree_end.json", "ax_tree_start.json"].map((f) => join(dir, f)).find(existsSync);
@@ -255,6 +259,14 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
     if (!x.text) continue;
     const ls = x.text.split("\n");
     add("X", { kind: "reading", title: `${x.title}: ${cut(ls.find((l) => l.trim()) ?? "", 90)}`, body: ls, rank: {}, tags: x.tags ?? x.title });
+    // What a page said went wrong is a defect in its own right, not a line deep in a report.
+    for (const l of ls) {
+      const m = l.match(/^\s*([\d.]+)s ((console\.(error|warn)|uncaught \w+|unhandled rejection)\b.*)$/);
+      if (!m) continue;
+      const err = !/console\.warn/.test(m[2]);
+      add("N", { kind: "said", t: Number(m[1]), title: `${err ? "✗" : "~"} the page said ${cut(m[2], 140)}`, body: [], rank: { sev: err ? 2 : 1 },
+        tags: "error exception console warning threw crash page said" });
+    }
   }
   return ix;
 }
@@ -317,7 +329,9 @@ export function openText(ix: Index, id: string, o: { top?: number } = {}): strin
 /** What else happened then (and there): the cause, the press, the motion, the cost, the layers, the element. */
 function around(ix: Index, e: Entry): string[] {
   const L: string[] = [];
-  const one = (x: Entry, why: string) => L.push(`  ${why.padEnd(14)} ${x.id}  ${cut(x.title, 150)}`);
+  // Each thing once, and never the thing itself: the first reason it is listed is the one shown.
+  const shown = new Set<Entry>([e]);
+  const one = (x: Entry, why: string) => { if (shown.has(x)) return; shown.add(x); L.push(`  ${why.padEnd(14)} ${x.id}  ${cut(x.title, 150)}`); };
   if (e.t !== undefined && e.sec !== "U") {
     const a = e.t, b = Math.max(e.t1 ?? e.t, a);
     const over = (x: Entry, pad = 0.004) => x !== e && x.t !== undefined && x.t <= b + pad && (x.t1 ?? x.t) >= a - pad;
@@ -372,7 +386,7 @@ const KINDS: [RegExp, string[], string?][] = [
   [/^(stutter\w*|judder\w*|jank\w*|hitch\w*|choppy|drops?|dropped|uneven|smooth\w*|fps)$/, ["N", "M"], "stutter"],
   [/^(jumps?|pops?|flash\w*|flicker\w*|glitch\w*)$/, ["N"]],
   [/^(cpu|heavy|heaviest|expensive|costly|energy|power|battery|busy|busiest|wakeups?|cost)$/, ["C", "F"], "cpu"],
-  [/^(functions?|stacks?|blame\w*|culprits?|cause\w*|why|code|symbols?)$/, ["F", "S"]],
+  [/^(functions?|stacks?|blame\w*|culprits?|cause\w*|why|code|symbols?)$/, ["F", "S"], "blame"],
   [/^(elements?|buttons?|fields?|labels?|texts?|controls?|ui|menus?|images?|checkbox\w*|sliders?|lists?|rows?|cells?|windows?|tabs?)$/, ["U"]],
   [/^(events?|announce\w*|accessibility|said|told|notifications?|values?)$/, ["E"]],
   [/^(taps?|clicks?|press\w*|actions?|steps?|hand|scrolls?|drags?|typed|keys?)$/, ["A"]],
@@ -414,13 +428,18 @@ export function findText(ix: Index, query: string, o: { top?: number } = {}): st
     }
     free.push(w);
   }
+  // "what blocked", "who froze it": a question about a freeze asks for the culprit, the functions first.
+  if (key === "freeze" && /\b(what|who|which|why)\b/.test(raw)) { secs.add("F"); key = "blame"; }
   const hay = (e: Entry) => `${e.id} ${e.title} ${e.body.join(" ")} ${e.tags ?? ""}`.toLowerCase();
   const score = (e: Entry) => {
     const h = hay(e);
     let s = 0;
     for (const p of phrases) { if (!h.includes(p)) return 0; s += 3; }
     for (const w of free) {
-      if (new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").test(h)) s += e.title.toLowerCase().includes(w) ? 2 : 1;
+      // A word matches at a word start, and so does its singular: "errors" finds "error", "stalls" finds "stall".
+      const forms = [w, ...(w.length > 3 && w.endsWith("s") ? [w.slice(0, -1), ...(w.endsWith("es") ? [w.slice(0, -2)] : [])] : [])];
+      const f = forms.find((x) => new RegExp(`(^|[^\\p{L}\\p{N}])${x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").test(h));
+      if (f) s += e.title.toLowerCase().includes(f) ? 2 : 1;
       else if (secs.size === 0) s -= 0.5;
     }
     return s;
@@ -449,7 +468,7 @@ export function findText(ix: Index, query: string, o: { top?: number } = {}): st
   if (key) { const want = KINDS.find((k) => k[2] === key)![1], pos = (x: string) => (want.includes(x) ? want.indexOf(x) : 99); order.sort((a, b) => pos(a) - pos(b)); }
   for (const k of order) {
     const list = by.get(k)!;
-    const rk = key === "cpu" && (k === "C" || k === "F") ? "cpu" : key === "freeze" && (k === "S" || k === "N") ? (k === "S" ? "ms" : "sev") : key === "latency" && k === "R" ? "latency" : key === "stutter" ? "stutter" : KEY_OF[k];
+    const rk = key === "blame" && (k === "F" || k === "S") ? "ms" : key === "cpu" && (k === "C" || k === "F") ? "cpu" : key === "freeze" && (k === "S" || k === "N") ? (k === "S" ? "ms" : "sev") : key === "latency" && k === "R" ? "latency" : key === "stutter" ? "stutter" : KEY_OF[k];
     if (sort === "early") list.sort((a, b) => (a.e.t ?? 0) - (b.e.t ?? 0));
     else if (sort === "late") list.sort((a, b) => (b.e.t ?? 0) - (a.e.t ?? 0));
     else if (sort || key) list.sort((a, b) => (sort === "asc" ? -1 : 1) * ((b.e.rank[rk] ?? 0) - (a.e.rank[rk] ?? 0)) || (needText ? b.s - a.s : 0) || (b.e.rank.ms ?? 0) - (a.e.rank.ms ?? 0));

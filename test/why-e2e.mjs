@@ -42,29 +42,42 @@ try {
   const act = await call("eye_drive", { app: app.pid, wing: '"Go" tap', steps: [{ op: "wait", ms: 1200 }], end: true });
   want("the probe went in by itself", /probe inside Janky/.test(act.t));
   want("the press landed on the button", /● tap at .* on Button "Go"/.test(act.t) && !/WING STOPPED/.test(act.t));
-  want("the session watched the window by itself", /WHAT IT LOOKED LIKE/.test(act.t));
+  want("the session ends in a menu, not a dump", /MENU \(/.test(act.t) && /eye_report \{open:/.test(act.t) && /^run: /m.test(act.t));
+  const open = (id) => call("eye_report", { open: id });
+  const find = (q) => call("eye_report", { find: q });
+  const facts = await open("R");
+  want("the press was timed", /answered [\d.]+ms after click "Go"/.test(facts.t));
+  const under = await open("X1");
   if (Number(jank) >= 100) {
-    want("the freeze was noticed", /(FROZE|HUNG) \d/.test(act.t));
-    want("the cause is the main thread", /main thread was blocked/.test(act.t));
-    want("the culprit is named", /Model\.reload/.test(act.t));
-    // Without the probe and without root: the same freeze, read from what AppKit and Core Animation say of themselves.
-    const [, quiet, by] = act.t.match(/the app was late: it committed nothing to Core Animation for ([\d.]+)ms \((dtrace|signposts)\)/) ?? [];
+    want("the freeze was noticed", /N1 .*(FROZE|HUNG) \d/.test(act.t));
+    want("the menu names the stall and its culprit", /S\d+ main thread blocked [\d.]+ms .*Model\.reload/.test(act.t));
+    const n1 = await open("N1");
+    want("the cause is the main thread", /main thread was blocked/.test(n1.t));
+    want("the culprit is named", /Model\.reload/.test(n1.t));
+    want("opening the freeze shows the press before it and the stall under it", /after +A\d+ +.*click "Go"/.test(n1.t) && /main thread +S\d+ +.*Model\.reload/.test(n1.t));
+    // Without the probe: the same freeze, read from what AppKit and Core Animation say of themselves.
+    const [, quiet, by] = n1.t.match(/the app was late: it committed nothing to Core Animation for ([\d.]+)ms \((dtrace|signposts)\)/) ?? [];
     want(`${by} agrees without the probe: no commit for ${quiet}ms of the 150ms block`, Math.abs(Number(quiet) - 150) <= 25 && by === (AS_ROOT ? "dtrace" : "signposts"));
-    const cycle = Number(act.t.match(/AppKit's update cycle ran ([\d.]+)ms and AppKit flagged it a stall/)?.[1]);
+    const cycle = Number(n1.t.match(/AppKit's update cycle ran ([\d.]+)ms/)?.[1]);
+    // Signposts tick on mach_continuous_time, the capture on mach_absolute_time: after a sleep they part by hours.
     want(`AppKit's own signposts name the stalled update cycle (${cycle}ms)`, Math.abs(cycle - 150) <= 25);
-    want("the time is placed outside event handling and the commit", /so it went to the app's own per-frame code/.test(act.t));
-    want("the window server's frames are timed", /the window server: rendered each frame in [\d.]+ms/.test(act.t));
-    want("the app's own energy is priced against rest", /the app's own energy while moving: \d+ mW[\s\S]*the app's own energy at rest/.test(act.t));
-    // As root (only when sudo runs dtrace without a password): which of the display's frames were this app's.
+    want("the time is placed outside event handling and the commit", /so it went to the app's own per-frame code/.test(n1.t));
+    want("the app's own energy is priced against rest", /app energy moving: \d+ mW[\s\S]*app energy at rest: \d+ mW/.test(under.t));
     if (AS_ROOT) {
-      const [, mine, wait] = act.t.match(/this app's share: (\d+) of those frames carried a change of its windows, each on the display ([\d.]+)ms after/) ?? [];
+      const [, mine, wait] = under.t.match(/this app's share: (\d+) of those frames carried a change of its windows, each on the display ([\d.]+)ms after/) ?? [];
       want(`the app's own share of the display's frames is counted (${mine} frames, ${wait}ms to the display)`, Number(mine) > 10 && Number(wait) < 17);
-      want("commits and display frames are counted for the motion", /under the pixels[\s\S]*the app committed \d+×[\s\S]*the display got \d+ frames/.test(act.t));
-      want("moving is priced against rest", /cost while moving: app \d+ ms\/s CPU[\s\S]*cost at rest/.test(act.t));
+      want("commits and display frames are counted for the motion", /under the pixels[\s\S]*the app committed \d+×[\s\S]*the display got \d+ frames/.test(under.t));
+      want("moving is priced against rest", /cost while moving: app \d+ ms\/s CPU[\s\S]*cost at rest/.test(under.t));
     } else console.log("skip root readings (sudo -n dtrace is not allowed here)");
+    const worst = await find("worst freeze");
+    want("find \"worst freeze\" answers with the freeze", /N1 .*HUNG|N1 .*FROZE/.test(worst.t));
+    const blocked = await find("what blocked");
+    want("find \"what blocked\" names the function", /Model\.reload/.test(blocked.t));
+    const cpu = await find("most cpu");
+    want("find \"most cpu\" answers with the busiest stretch", /C\d+ .*CPU [4-9]\d%/.test(cpu.t));
+    const probe = await find("from inside the app");
+    want("the probe report is one open away", /X\d+ +from inside the app/.test(probe.t));
   } else want("a clean run has no freeze and no blocked main thread", /LOOKED (SMOOTH|MOSTLY SMOOTH)/.test(act.t) && !/FROZE|HUNG|main thread was blocked/.test(act.t));
-  want("the press was timed", /answered [\d.]+ms after click "Go"/.test(act.t) || /first visible change/.test(act.t));
-  if (Number(jank) >= 100) want("the probe report lists the stall", /FROM INSIDE THE APP[\s\S]*main-thread stalls[\s\S]*Model\.reload/.test(act.t));
   const ex = await call("eye_report", { view: "explain" });
   if (Number(jank) >= 100) want("explain (default: the last run) ties the gap to the stall", /main thread was blocked/.test(ex.t));
 } catch (e) { console.error(e); failed++; }

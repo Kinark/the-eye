@@ -11,7 +11,9 @@
 //   dtrace       the app's Core Animation commits, the window server's frame swaps, and each time the window
 //                server learned that one of THIS APP's windows changed and scheduled a frame for it     → under.txt
 //   powermetrics CPU time of the app and of the window server, and GPU and CPU power, ten times a second → cost.jsonl
-// dtrace and the vitals are stamped on the wall clock, signposts on the mach clock: both are the recording's own.
+// dtrace and the vitals are stamped on the wall clock. Signposts carry mach_continuous_time, which keeps counting
+// while the Mac sleeps; the capture's mach clock (mach_absolute_time) does not, so after a sleep the two are hours
+// apart. Each signpost also carries its wall time: one W line places them all on the wall clock, which both share.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,6 +47,7 @@ export type Under = { held: ChildProcess[]; own: ChildProcess[]; heard: { at: nu
  *   C begin end stall   a Core Animation commit       I begin end   idle work after one
  *   F base life render gpu stall   a window server frame: when it began, ticks until it was on the glass,
  *                                  ticks spent rendering and on the GPU, and whether the server called it stalled
+ *   W seconds                      wall time (Unix s) minus ticks/T: where tick 0 of the signposts falls, once
  */
 function signLine(o: any, open: Map<string, number>): string | undefined {
   const name = o.signpostName, at = Number(o.machTimestamp), msg: string = o.eventMessage ?? "";
@@ -69,6 +72,14 @@ function signLine(o: any, open: Map<string, number>): string | undefined {
   return undefined;
 }
 
+/** `log`'s timestamp ("2026-11-22 06:04:41.535590-0300") as Unix seconds, to the microsecond. */
+function wallOf(ts: unknown): number {
+  const m = typeof ts === "string" && ts.match(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(\.\d+)?([+-]\d\d)(\d\d)$/);
+  if (!m) return 0;
+  const s = Date.parse(`${m[1]}T${m[2]}${m[4]}:${m[5]}`) / 1000;
+  return Number.isFinite(s) ? s + Number(m[3] ?? 0) : 0;
+}
+
 /**
  * Starts what can be read under a recording of `pid`. `root:false` (or THE_EYE_ROOT=0) leaves out dtrace and
  * powermetrics; THE_EYE_UNDER=0 leaves out everything (to measure what the readings themselves cost).
@@ -83,8 +94,8 @@ export function startUnder(dir: string, pid: number, seconds: number, o: { root?
     appendFileSync(out, `T ${ticksPerSecond()}\n`);
     const pred = `(processID == ${pid} AND (subsystem == "com.apple.AppKit" OR subsystem == "com.apple.coreanimation")) OR (process == "WindowServer" AND subsystem == "com.apple.SkyLight" AND category BEGINSWITH "tracing")`;
     const c = quiet(spawn(LOG, ["stream", "--signpost", "--style", "ndjson", "--predicate", pred, "--timeout", `${limit}s`], { stdio: ["ignore", "pipe", "ignore"] }));
-    const open = new Map<string, number>();
-    let buf = "";
+    const open = new Map<string, number>(), tps = ticksPerSecond();
+    let buf = "", placed = false;
     c.stdout!.on("data", (chunk) => {
       buf += chunk;
       u.heard.at = Date.now();
@@ -92,7 +103,11 @@ export function startUnder(dir: string, pid: number, seconds: number, o: { root?
       while ((i = buf.indexOf("\n")) >= 0) {
         const l = buf.slice(0, i); buf = buf.slice(i + 1);
         if (l[0] !== "{") continue;
-        try { const s = signLine(JSON.parse(l), open); if (s) lines += s + "\n"; } catch { /* a torn line */ }
+        try {
+          const o = JSON.parse(l);
+          if (!placed) { const w = wallOf(o.timestamp); if (w && o.machTimestamp) { placed = true; lines += `W ${(w - Number(o.machTimestamp) / tps).toFixed(6)}\n`; } }
+          const s = signLine(o, open); if (s) lines += s + "\n";
+        } catch { /* a torn line */ }
       }
       if (lines) try { appendFileSync(out, lines); } catch { /* run folder gone */ }
     });
@@ -221,12 +236,16 @@ export function loadUnder(dir: string, t0Wall: number, t0Mach = 0): Readings | n
   }
   if (r.cost.length) r.by.root.push("powermetrics");
 
-  if (t0Mach) {
+  const signs = file("signs.txt");
+  // Where tick 0 falls on the run clock: by the signposts' own wall time, else (an older run) by the capture's mach clock.
+  const wall = Number(signs.find((l) => l.startsWith("W "))?.slice(2));
+  const zero = wall ? wall - t0Wall : t0Mach ? -t0Mach : NaN;
+  if (Number.isFinite(zero)) {
     let tps = 24e6;
     const signed: Span[] = [];
-    for (const l of file("signs.txt")) {
+    for (const l of signs) {
       const p = l.split(" "), n = p.slice(1).map(Number);
-      const at = (k: number) => n[k] / tps - t0Mach, span = (stall?: number): Span => ({ t: at(1), ms: ((n[1] - n[0]) / tps) * 1000, stall: stall === 1 });
+      const at = (k: number) => n[k] / tps + zero, span = (stall?: number): Span => ({ t: at(1), ms: ((n[1] - n[0]) / tps) * 1000, stall: stall === 1 });
       if (p[0] === "T" && n[0] > 0) tps = n[0];
       else if (p[0] === "U" && p.length === 4) r.cycles.push(span(n[2]));
       else if (p[0] === "E" && p.length === 3) r.events.push(span());

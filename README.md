@@ -259,12 +259,12 @@ each with its worst few. Nothing has to be read twice to be found: every thing h
 |---|---|---|
 | N | noticed: the defects, worst first, each with its why | `notice.ts` over `frames.csv`, `stalls.json`, the readings under the pixels |
 | R | facts: answers with their latency, what moved each motion | the same |
-| M | motions: fps, hitches, worst gap, extent, abrupt speed changes, the engine | `analyze.ts`, `physics.ts` |
+| M | motions: what drove each (spring, curve, lerp — on its line), fps, hitches, worst gap, extent, abrupt speed changes | `analyze.ts`, `physics.ts` |
 | S | main-thread stalls: how long, the app's own code, the leaf, the stack | `stalls.json` (the probe's watchdog) |
 | F | functions blamed, ranked by the main-thread time of the stalls they were in (and by Instruments samples with `profile`) | `stalls.json`, `profile.json` |
 | C | CPU and energy: the whole run, then quarter seconds (CPU %, mJ, wakeups; GPU mW and the window server's share as root) | `vitals.jsonl`, `cost.jsonl` |
 | A | what the hand did | `actions.jsonl` |
-| E | what the app told accessibility, placed against the presses and the motions | `events.jsonl` |
+| E | what the app told accessibility, each line timed against the press and the motion it fell in | `events.jsonl` |
 | U | the elements on screen as the session ended, with what they sit in and what the hand did over them | `ax_tree_end.json` (else `ax_tree_start.json`), `trail.jsonl` |
 | L | the layers (or page elements) that moved, by how far, each with its chain of parents | `probe.ndjson` (linked from the probe's own run) |
 | X | more: the probe's own report, the page probe's, under the pixels, touches, a command's output | `extra.json` |
@@ -275,8 +275,10 @@ stretch with their tree, the app functions blamed for it, and the element and la
 section. `find:"…"` takes plain words: kind words choose sections (freeze, stutter, jump, cpu, function, element,
 event, tap, motion, layer, slow), most / worst / least / first / last rank them by what each section measures (stall
 length, CPU, travel, latency, stutter), `after 2s` / `before 3s` / `at 1.2s` / `between 1 and 2s` narrow the time,
-and every other word or "quoted phrase" must appear. Results come grouped by section, the one the words were about
-first. While a session is open the menu is the run so far.
+and every other word or "quoted phrase" must appear (a plural finds its singular). A question about a freeze ("what
+blocked", "why") answers with the functions blamed first, by the time they held the main thread. Results come grouped
+by section, the one the words were about first. A page's `console.error`, `console.warn` and uncaught exceptions are
+noticed defects (N) of their own, opened with the press that caused them. While a session is open the menu is the run so far.
 
 ## Accessibility (AX) context
 
@@ -337,6 +339,8 @@ timestamped on the same mach clock as `frames.csv`. A rect, `match` and `watch` 
     themselves. Every update cycle of the app, every event it handled, every commit, and the ones the frameworks
     flag as stalls; every frame of the window server, how long it rendered and spent on the GPU, and the ones it
     marks as stalled. So "who was late" works for any app, release builds included, with no probe and no root.
+    Signposts tick on `mach_continuous_time`, which keeps counting while the Mac sleeps, and the capture on
+    `mach_absolute_time`, which does not; each signpost's own wall time places them on the recording's clock.
   - **Vitals** (`eye-capture vitals` → `vitals.jsonl`, twenty times a second): the energy, CPU time and wakeups the
     kernel billed to the app alone (`proc_pid_rusage`), plus two private SkyLight readings looked up at run time:
     the window server's own count of display updates (it checks the signpost stream, which is best-effort, and

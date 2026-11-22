@@ -38,11 +38,21 @@ try {
   want("the session opened on the page and ran", !a.err && /SESSION ENDED/.test(a.t));
   want("the real hand pressed the button found in the page", /button #move "Move the box"/.test(a.t));
   want("the typed value is there (assert js held)", !/not satisfied/.test(a.t) && /typed 3 characters into #name/.test(a.t));
-  want("FROM INSIDE THE PAGE: the CSS transition as declared", /FROM INSIDE THE PAGE[\s\S]*CSS transition on transform[\s\S]*0\.3s ease-out/.test(a.t));
-  want("…and it ran as declared", /✓ it ran as declared/.test(a.t));
-  want("the block is named: blockMainThread", /blockMainThread 127\.0\.0\.1:\d+:25 ran 2\d\dms/.test(a.t));
-  want("the page said the error and the exception", /console\.error: fixture went wrong/.test(a.t) && /uncaught Error: fixture exploded/.test(a.t));
+  // The session ends in a menu: what is inside the page is one find and one open away, as an agent would read it.
+  want("the session ends in a menu", /MENU \(/.test(a.t) && /^run: /m.test(a.t));
+  const id = (await call("eye_report", { find: "from inside the page" })).t.match(/^ +(X\d+) +from inside the page/m)?.[1];
+  const page = id ? (await call("eye_report", { open: id })).t : "";
+  want("the page probe's report is in the menu", /from inside the page \(the page probe\)/.test(page));
+  want("…the CSS transition as declared", /CSS transition on transform[\s\S]*0\.3s ease-out/.test(page));
+  want("…and it ran as declared", /✓ it ran as declared/.test(page));
+  const blocked = (await call("eye_report", { find: "what blocked" })).t;
+  want("the block is named: blockMainThread, for its own 200ms", /blockMainThread 127\.0\.0\.1:\d+:25 — ~2\d\dms of main-thread blocking/.test(blocked));
+  const s1 = blocked.match(/^ +(S\d+) +main thread blocked/m)?.[1];
+  const stall = s1 ? (await call("eye_report", { open: s1 })).t : "";
+  want("…and opening the stall shows the press that caused it", /blockMainThread 127\.0\.0\.1:\d+:25 ran 2\d\dms/.test(stall) && /after +A\d+ +.*click "Block"/.test(stall));
+  const errs = (await call("eye_report", { find: "errors" })).t;
   want("the viewer saw the freeze and why", /why:|main thread was blocked/.test(a.t));
+  want("the page said the error and the exception, as noticed defects", /N\d+ +✗ the page said console\.error: fixture went wrong/.test(errs) && /N\d+ +✗ the page said uncaught Error: fixture exploded/.test(errs));
 } catch (e) {
   want(`no exception: ${e.stack}`, false);
 } finally {

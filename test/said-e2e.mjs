@@ -40,12 +40,16 @@ try {
   await new Promise((r) => setTimeout(r, 1500));
   const press = (extra = {}) => call("eye_drive", { app: app.pid, probe: false, ...extra, wing: '"Ease" tap', steps: [{ op: "wait", ms: 1600 }], end: true });
 
-  const { t } = await press();
-  const L = t.split("\n");
-  const started = L.find((l) => /^\s+[\d.]+s value-changed .*"Ease started"/.test(l)) ?? "";
-  const at200 = L.find((l) => /^\s+[\d.]+s announced "Ease at 200"/.test(l)) ?? "";
+  const end = await press();
+  // The session ends in a menu: the events are one section of it, the answer to the press one fact.
+  want("the menu lists the section", /^ +E +what the app told accessibility · \d/m.test(end.t));
+  const es = (await call("eye_report", { open: "E" })).t;
+  const r1 = (await call("eye_report", { open: "R1" })).t;
+  const t = [end.t, es, r1].join("\n"), L = t.split("\n");
+  const started = L.find((l) => /^ +E\d+ +[\d.]+s value-changed .*"Ease started"/.test(l)) ?? "";
+  const at200 = L.find((l) => /^ +E\d+ +[\d.]+s announced "Ease at 200"/.test(l)) ?? "";
   const seen = num(t, /answered ([\d.]+)ms after click/);
-  want("the section is there", /what the app told accessibility \(same clock\):/.test(t));
+  want("the section is there", /^E — what the app told accessibility/m.test(es));
   want(`the status text is reported: ${started.trim()}`, !!started);
   const s0 = num(started, /([\d.]+)ms after click "Ease"/), a0 = num(at200, /([\d.]+)ms after click "Ease"/);
   want(`…and timed against the click (got ${s0}ms; the action runs on mouse-up)`, s0 >= 0 && s0 <= 120);
@@ -62,10 +66,11 @@ try {
   want("explain counts them as a source", /accessibility events [1-9]/.test(ex.t));
 
   const off = await press({ events: false });
-  want("events:false: nothing is listened to", !/told accessibility/.test(off.t));
-  want("events:false: the motion is still read", /moved by: a TIMING CURVE/.test(off.t));
+  want("events:false: nothing is listened to", !/^ +E +what the app told/m.test(off.t) && !/^ +E\d+ /m.test(off.t));
+  const offM = (await call("eye_report", { open: "M" })).t;
+  want("events:false: the motion is still read", /M\d+ .*a TIMING CURVE/.test(offM));
   const fps = (s) => num(s, /([\d.]+) fps of 120/);
-  console.log(`info fps with the observer ${fps(t)}, without ${fps(off.t)}`);
+  console.log(`info fps with the observer ${fps(end.t)}, without ${fps(off.t)}`);
 } catch (e) { console.error(e); failed++; }
 finally { app.kill("SIGKILL"); await client.close(); }
 console.log(failed ? `\n${failed} FAILED` : "\nall checks pass");
