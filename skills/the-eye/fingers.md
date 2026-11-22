@@ -66,8 +66,8 @@ the touch.
 
 It is short and does not wait for the screen to stop (it will not, the fingers keep going): where they are and what
 they keep doing, how far the thing went, what they did (pull, further, wave, shake, slide, far, flick then THROWN,
-LIFT, POP), where the screen gave most, and a FILM STRIP of the frames since the last reply with the trackpad drawn
-beside each frame. Look at it, then answer with the next fingers word. `brief:false` gives the full reply instead.
+LIFT, POP), where the screen gave most and how far the thing went, with the time of each extreme. Read it, then
+answer with the next fingers word. `brief:false` gives the full reply instead.
 
 How long they stay down after a reply:
 

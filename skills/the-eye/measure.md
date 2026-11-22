@@ -36,9 +36,6 @@ For final frame-rate numbers: steps with `ax:false` and `probe:false`.
 - `isolate` (default true on a window, false on a rect): the app's own windows alone, over mid grey, so nothing
   behind a see-through window or over the app is mistaken for its motion.
 - `events` (default true): what the app tells accessibility, on the recording's clock.
-- `keyframe_ms`: a small frame kept every N ms while the picture changes (default 100 with a hand, 200 watching; 0 =
-  none). The film strip and the frames at each ✗ come from them; `eye_snapshot {csv, t_s}` reads them.
-- `frames:false` leaves the images out of the replies.
 - `label` names the run folder and the reports.
 
 ## Under the pixels
@@ -74,4 +71,6 @@ scroll, momentum, hover paths, the user's own touch played back (`fingers like:`
 
 `~/Library/Caches/the-eye/runs/<time>_<label>/` (`THE_EYE_DIR` moves it): `frames.csv` (one row per display
 refresh), `cursor.csv`, `actions.jsonl`, `events.jsonl`, `hover.jsonl`, `fingers.jsonl`, `stalls.json` (when a probe
-ran), `probe.ndjson`, `keyframes/`.
+ran), `probe.ndjson` (a link to the probe's own run), `trail.jsonl` (what the hand passed over), `ax_tree_end.json`
+(the elements as the session ended), `extra.json` (the readings the menu's X section shows). No pictures are kept:
+a frame read for a still look is deleted once read. `eye_report {}` reads all of it as the menu.

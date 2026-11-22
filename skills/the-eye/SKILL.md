@@ -11,9 +11,9 @@ THE LOOP IS ONE CALL: eye_drive {app:"Calculator", wing:'"7" tap "Add" tap "3" t
 
 FIVE TOOLS
 - eye_drive: the one that acts. One session: the window recorded, the user's input held, a hand on the mouse, a probe inside the app when it can go in (Debug builds). hands:false only watches while the user or your script drives.
-- eye_snapshot: one still image. {rect} of the screen as it is; {app} brings a covered or minimized window forward for a fraction of a second, takes the image and the element tree, and puts everything back.
+- eye_snapshot: one still look, read for you. {rect} of the screen as it is; {app} brings a covered or minimized window forward for a fraction of a second, reads the frame and the element tree, and puts everything back.
 - eye_inspect: what UI is here: an app's element tree with frames, or everything about the element at a point. No recording, no lock.
-- eye_report: re-read a finished run: summary, timeline, explain, hover, compare (A/B), probe.
+- eye_report: a run as a MENU: {} the headline and one line per section, open:"S" a section, open:"S1" one thing with everything around it (the press before, the stall under it, the functions blamed, the layers that moved and their tree), find:"most cpu" / "worst freeze" / "Save button" / "after 2s" searches it all. Deeper: summary, timeline, explain, hover, compare (A/B), probe.
 - eye_status: displays, who is driving, what the open session sees right now, the copies of an app that are running.
 
 THE MANUAL comes a chapter at a time: eye_drive {guide:"wing"} returns one and does nothing else (no session, no lock, no queue). Read a chapter before the first use of its part; the tool descriptions only carry the outline.
@@ -28,7 +28,7 @@ THE MANUAL comes a chapter at a time: eye_drive {guide:"wing"} returns one and d
 
 THE LOCK. A session with a hand blocks ALL of the user's physical input (trackpad, mouse, keyboard) and pins the cursor. Orange on screen means locked; the user's way out is Esc 6× in a row, which also stops the hand. Never hold it while the user should be acting: use hands:false. End a session promptly (end:true); one with a hand ends by itself after 30s without a call. Before the-eye quits something that may be the user's it asks them on screen: "Nope" means they are using it, the call fails, do not retry and never ask twice.
 
-READING A REPLY. WHAT IT LOOKED LIKE opens with a verdict (SMOOTH · MOSTLY SMOOTH · ROUGH · BROKEN · NOTHING MOVED), then each thing a viewer would have noticed, worst first: ✗ = clearly visible, ~ = visible if you look, · = a fact, not a defect. "moved by:" is the engine fitted to a motion (spring, timing curve, per-frame lerp, bounce), "why:" the cause of a freeze. NOT SEEN IN FULL, SAW NOTHING or "⚠ NOT SEEING" mean exactly that: do not report on that stretch as if you had watched it. Frames come back unasked: look at them.
+READING A REPLY. WHAT IT LOOKED LIKE opens with a verdict (SMOOTH · MOSTLY SMOOTH · ROUGH · BROKEN · NOTHING MOVED), then each thing a viewer would have noticed, worst first: ✗ = clearly visible, ~ = visible if you look, · = a fact, not a defect. "moved by:" is the engine fitted to a motion (spring, timing curve, per-frame lerp, bounce), "why:" the cause of a freeze. NOT SEEN IN FULL, SAW NOTHING or "⚠ NOT SEEING" mean exactly that: do not report on that stretch as if you had watched it. No picture is ever handed over: the eye reads the frames for you and says what they show. The session's last reply is a headline and a menu, not the whole report: open and find what you need with eye_report.
 
 ONE AT A TIME. One agent session drives the screen: if another is mid-turn, your call waits in a queue and then runs; don't retry or sleep. If several copies or builds of the app run, eye_drive stops with the list and the choices (duplicates).
 

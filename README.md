@@ -199,9 +199,9 @@ outline; the manual comes a chapter at a time, when its part is used. See [The m
 | tool | what |
 |---|---|
 | `eye_drive` | **the one that acts: one session on an app.** Its window recorded, the user's input held, a hand on the mouse and, in a Debug build, a probe inside the app. The first call opens it (`app`; `app_path` starts the app), every call may move, `end:true` closes it and returns what the whole of it looked like. Two ways to move, mixed freely: a `wing` (a line of words, one unbroken motion, things by name: `"7" tap "Add" tap "3" tap "Equals" tap settle`) or exact `steps` (`move`, `click`, `down`/`up`, `scroll`, `pinch`, `rotate`, `smart_zoom`, `swipe`, `press {force}` / `force_click`, `wait`, `wait_until`, `assert`). `hands:false` only watches (no hand, no lock): until `end:true`, for `seconds`, or while a `command` runs. `ask:"…"` puts a yes/no to the person at the machine; `quit:true` quits the app; `duplicates` decides what happens when several copies run. See [Driving live](#driving-live-eye_drive) |
-| `eye_snapshot` | one still image. `{rect}`: that screen region as it is. `{app}`: "Just a sec…" lock → raise the window even if covered or minimized → image, element `tree`, `element` at x/y → put everything back exactly → release (the user is held 0.3–0.4s). `{csv, t_s}`: a recording's keyframes near a time. A live image ends with `## at rest` |
+| `eye_snapshot` | one still look, read for you (the picture is read and deleted, never handed over). `{rect}`: that screen region as it is. `{app}`: "Just a sec…" lock → raise the window even if covered or minimized → frame, element `tree`, `element` at x/y → put everything back exactly → release (the user is held 0.3–0.4s). The reply is `## at rest`: what the frame says by itself |
 | `eye_inspect` | **accessibility view, no recording**: everything the element under a point exposes (default: the pointer), or the element **tree** of an app (`process`) or of the windows visible in a rect, one line per element with its bounds |
-| `eye_report` | re-analyze (default: the most recent run; a run folder works as `csv`): `summary`, `timeline`, `explain` (worst gaps × cursor × element × step × main thread), `hover` (element-under-pointer changes), `compare` (runs), `probe` (probe.ndjson / one layer) |
+| `eye_report` | **a run as a menu** (default: the open session's run, else the most recent; a run folder works as `csv`). `{}`: the headline and one line per section; `open:"S"` a section, `open:"S1"` one thing with everything around it; `find:"…"` searches it all in plain words and ranks ("most cpu", "worst freeze", "Save button", "after 2s"). See [The menu](#the-menu). Deeper tables: `summary`, `timeline`, `explain` (worst gaps × cursor × element × step × main thread), `hover` (element-under-pointer changes), `compare` (runs), `probe` (probe.ndjson / one layer) |
 | `eye_status` | displays (id, points, scale, refresh rate), who holds the screen, **what the open session sees right now** (moving or still, extent, what a viewer noticed over the last seconds, command output, live probe layers, optional `tree`), and with `app` every running copy and build of it |
 
 What a call does without being asked:
@@ -209,8 +209,11 @@ What a call does without being asked:
 - **The probe goes in by itself**, once per app launch, when a session opens on an app. When it cannot (no Debug
   build, Xcode is debugging the app) one line says why and the session goes on. `probe:false` skips it,
   `probe:{match, watch}` chooses layers, `probe:"xcode"` prints the commands to send through Xcode's debugger.
-- **Frames come back with the words**: the frame the screen settled on after every call and, with the final report,
-  the recorded frame at each ✗ (`frames:false` to leave them out).
+- **No picture is handed over.** The eye reads every frame and says what it showed; no reply carries an image or
+  the path of one, no keyframes are kept, and the frame read for a still look is deleted once read. The reader's
+  job is to act on what was seen, not to look again.
+- **The end of a session is a menu**, not a dump: the verdict, the worst things noticed, and one line per section
+  of what the run logged, each thing with an id to open (see [The menu](#the-menu)).
 - **The window comes forward** when a session with a hand opens (also from minimized) and goes back, with everything
   that was above it, when the session ends (`front:false` leaves it where it is).
 - **A session with a hand ends by itself** after `idle_s` (30) without a call; the next `eye_drive` call hands over
@@ -245,6 +248,35 @@ and that the chapters name every word `src/wing.ts` parses.
 
 A change to what a tool does goes into the chapter that describes it, and into `SKILL.md` only when the outline
 changes.
+
+## The menu
+
+A session's last reply, a watch's report and `eye_report {}` are the same thing: the run indexed once (`src/menu.ts`)
+and shown as a headline (the verdict, the worst three things noticed with their first why) and one line per section,
+each with its worst few. Nothing has to be read twice to be found: every thing has an id, a section letter and a number.
+
+| | section | from |
+|---|---|---|
+| N | noticed: the defects, worst first, each with its why | `notice.ts` over `frames.csv`, `stalls.json`, the readings under the pixels |
+| R | facts: answers with their latency, what moved each motion | the same |
+| M | motions: fps, hitches, worst gap, extent, abrupt speed changes, the engine | `analyze.ts`, `physics.ts` |
+| S | main-thread stalls: how long, the app's own code, the leaf, the stack | `stalls.json` (the probe's watchdog) |
+| F | functions blamed, ranked by the main-thread time of the stalls they were in (and by Instruments samples with `profile`) | `stalls.json`, `profile.json` |
+| C | CPU and energy: the whole run, then quarter seconds (CPU %, mJ, wakeups; GPU mW and the window server's share as root) | `vitals.jsonl`, `cost.jsonl` |
+| A | what the hand did | `actions.jsonl` |
+| E | what the app told accessibility, placed against the presses and the motions | `events.jsonl` |
+| U | the elements on screen as the session ended, with what they sit in and what the hand did over them | `ax_tree_end.json` (else `ax_tree_start.json`), `trail.jsonl` |
+| L | the layers (or page elements) that moved, by how far, each with its chain of parents | `probe.ndjson` (linked from the probe's own run) |
+| X | more: the probe's own report, the page probe's, under the pixels, touches, a command's output | `extra.json` |
+
+`open:"N1"` shows the thing and what was AROUND IT on the same clock and the same screen: the press before it, the
+stall under it, what was noticed and moving then, the CPU then, what the app said, the layers that moved most in that
+stretch with their tree, the app functions blamed for it, and the element and layer at its place. `open:"N"` lists a
+section. `find:"…"` takes plain words: kind words choose sections (freeze, stutter, jump, cpu, function, element,
+event, tap, motion, layer, slow), most / worst / least / first / last rank them by what each section measures (stall
+length, CPU, travel, latency, stutter), `after 2s` / `before 3s` / `at 1.2s` / `between 1 and 2s` narrow the time,
+and every other word or "quoted phrase" must appear. Results come grouped by section, the one the words were about
+first. While a session is open the menu is the run so far.
 
 ## Accessibility (AX) context
 
@@ -360,7 +392,7 @@ Tests: `bun test/probe-feel-e2e.mjs` (the fixture), `bun test/nootch-see.mjs ['<
 `bun test/probe-cost.mjs '<process>'` (a real debuggable app).
 
 Coordinates are **display-local points, top-left origin**. Runs are stored in `~/Library/Caches/the-eye/runs/<time>_<label>/`
-(`frames.csv`, `frames.csv.meta.json`, `cursor.csv`, `hover.jsonl`, `ax_tree_start.*`, `actions.jsonl`, `stalls.json` when a probe ran, `keyframes/`). Override the location with `THE_EYE_DIR`.
+(`frames.csv`, `frames.csv.meta.json`, `cursor.csv`, `hover.jsonl`, `ax_tree_start.*`, `actions.jsonl`, `stalls.json` when a probe ran, `ax_tree_end.json`, `trail.jsonl`, `extra.json`, `probe.ndjson`; no pictures). Override the location with `THE_EYE_DIR`.
 
 ### Live state
 
@@ -621,12 +653,12 @@ What comes back from every call: every element the pointer passed over, in order
 how long (a second thread hit-tests accessibility about every 2pt travelled); each press where it happened and on
 what; after each step the pointer, the element under it and the visible state; where the hand is now; if it is still
 flying, what lies ahead on its line and in how many milliseconds; the screen, what a viewer noticed during this call,
-what the app told accessibility, and the frame it settled on. The element tree is shown when a session with a hand
-opens (`look:true` shows it again).
+and what the app told accessibility. The element tree is shown when a session with a hand opens (`look:true` shows
+it again).
 
-The end, in this order: the hand lets go, the screen is given time to settle and its frame is taken, the capture
-stops, the window goes back where it was, the lock is released, and then the report is written (the probe's account,
-the analysis, the frame at each ✗). `quit:true` quits the app after that.
+The end, in this order: the hand lets go, the screen is given time to settle, the capture stops, the element tree is
+read (`ax_tree_end.json`, for the menu's U section), the window goes back where it was, the lock is released, and
+then the run is indexed and the reply ends on its menu. `quit:true` quits the app after that.
 
 The session ends with `end:true`, or by itself after `idle_s` (30) without a call: a held button is released and the
 user's input is never kept while nobody is steering. A watch session (`hands:false`) has no idle end; it stops after

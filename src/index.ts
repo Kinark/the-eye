@@ -13,6 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyze, compare, formatAnalysis, loadRun, timeline, type Options, type Row } from "./analyze.ts";
 import { explain } from "./explain.ts";
+import { findText, menuText, openText, runIndex } from "./menu.ts";
 import { formatSeen, notice, type Seen } from "./notice.ts";
 import { endUnder, startUnder, stopUnder, type Under } from "./under.ts";
 import { still, type Img } from "./still.ts";
@@ -823,8 +824,9 @@ function startJob(p: RecordParams): Job {
     if (hasCmd && !job.stopped) await sleep(p.post_ms ?? 1000);
     const helperOut = await stopCapture(c);
     snapshotStalls(c.dir); // a probe in the app: its main-thread watchdog explains the freezes in this report
-    let body: string;
-    try { body = report(c.csv, c.label, job.opts); }
+    // What it looked like is the run's menu (menu.ts), built by whoever hands the report over; only a failure is told here.
+    let body = "";
+    try { loadRun(c.csv); }
     catch (e: any) { body = `${c.label}: could not analyze (${e.message})${existsSync(c.csv) ? "" : `\ncapture helper said: ${String(helperOut).slice(-600)}`}`; }
     const tail = job.output.slice(-15).join("\n");
     const hv = ax ? hoverTimeline(c.csv) : "";
@@ -965,37 +967,25 @@ server.registerTool("eye_inspect", {
 
 server.registerTool("eye_snapshot", {
   title: "Image of a region (live or recorded)",
-  description: "One still image, three ways. {rect}: a PNG of that screen region as it is now. {app}: \"Just a sec…\" — holds the user's input with a small pill (no countdown), brings the app's window to the very front even if it is covered or minimized, takes the image and its element tree, then puts the screen back exactly as it was (z-order, focus, frame); the user is held for well under a second. {csv, t_s}: the frames a recording kept, closest to a time. A live image ends with \"## at rest\": what the frame says by itself (text sizes, contrast, alignment, gaps, corner shapes). Returns paths; return_image adds the image inline (default true with app).",
+  description: "One still look, read for you: the picture itself is never handed over (it is read and deleted), only what it says. {rect}: that screen region as it is now. {app}: \"Just a sec…\" — holds the user's input with a small pill (no countdown), brings the app's window to the very front even if it is covered or minimized, looks at it and takes its element tree, then puts the screen back exactly as it was (z-order, focus, frame); the user is held for well under a second. The reply is \"## at rest\": what the frame says by itself (text sizes, contrast, alignment, gaps, corner shapes), with the element tree.",
   inputSchema: {
     app: z.union([z.string(), z.number()]).optional().describe("Bring this app's window forward for the look and put it back (name of any build, or pid)."),
     window: z.string().optional().describe("app: which window (title substring). Default its main/focused window, else the largest."),
-    look: z.array(z.enum(["image", "tree", "element"])).optional().describe("app: what to take while it is in front (default [image, tree]). element = everything about the element at x,y."),
+    look: z.array(z.enum(["image", "tree", "element"])).optional().describe("app: what to take while it is in front (default [image, tree]; image = the frame, read and deleted). element = everything about the element at x,y."),
     x: z.number().optional(), y: z.number().optional().describe("app, element: the point (global). Default the window's centre."),
     tree: z.enum(["basic", "full"]).optional().describe("app: tree mode (default basic)."),
     settle_ms: z.number().min(0).max(2000).optional().describe("app: wait after raising before looking, so it has drawn (default 80)."),
     duplicates: z.enum(["ask", "quit_others", "relaunch", "allow"]).optional().describe(duplicatesSchemaDescription),
-    rect: rectSchema.optional(), display: z.number().int().optional(), path: z.string().optional(),
-    csv: z.string().optional().describe("frames.csv of a recording, to get its keyframes instead of a live image."),
-    t_s: z.number().optional(), count: z.number().int().min(1).max(8).optional(),
-    return_image: z.boolean().optional(),
+    rect: rectSchema.optional(), display: z.number().int().optional(),
     measure: z.boolean().optional().describe("Live: also read the frame at rest (text sizes, contrast, near-miss alignment, uneven gaps, overlaps, cut-off, corner shapes) from its pixels and the element tree there. Default true, except while a recording runs (reading the tree costs the app some frames)."),
   },
 }, driving((p: any) => (p.app !== undefined ? "eye_snapshot app" : null), fail, async (p): Promise<any> => {
   if (p.app !== undefined) return glance(p);
-  if (p.csv) {
-    const dir = join(dirname(p.csv), "keyframes");
-    if (!existsSync(dir)) return fail("this recording kept no frames (keyframe_ms:0, or nothing changed on screen)");
-    const files = readdirSync(dir).filter((f) => f.endsWith(".png"))
-      .map((f) => ({ f, t: Number(f.replace(/^frame_|ms\.png$/g, "")) / 1000 }))
-      .sort((a, b) => Math.abs(a.t - (p.t_s ?? 0)) - Math.abs(b.t - (p.t_s ?? 0))).slice(0, p.count ?? 3).sort((a, b) => a.t - b.t);
-    const content: any[] = [{ type: "text", text: files.map((x) => `${x.t.toFixed(3)}s ${join(dir, x.f)}`).join("\n") }];
-    if (p.return_image) for (const x of files) content.push({ type: "image", data: readFileSync(join(dir, x.f)).toString("base64"), mimeType: "image/png" });
-    return { content };
-  }
-  if (!p.rect) return fail("pass rect (the screen as it is), app (bring its window forward and look), or csv + t_s (frames a recording kept)");
+  if (p.csv) return fail("the frames a recording saw are not handed out: eye_report {} is the run as a menu (open, find)");
+  if (!p.rect) return fail("pass rect (the screen as it is) or app (bring its window forward and look)");
   ensureBinary();
   const rect = p.rect;
-  const out = p.path ?? join(runDir("snapshot"), "snapshot.png");
+  const out = join(runDir("snapshot"), "snapshot.png");
   const measure = p.measure ?? !activeJob();
   const args = ["snapshot", "--rect", rectArg(rect), "--out", out];
   if (measure) args.push("--raw", `${out}.rgba`);
@@ -1009,21 +999,23 @@ server.registerTool("eye_snapshot", {
     // That, or ScreenCaptureKit wedged: the system screenshot tool (main display, points).
     const fb = await run("/usr/sbin/screencapture", ["-x", "-R", `${rect.x},${rect.y},${rect.w},${rect.h}`, out], 8000);
     if (fb.code === 0 && existsSync(out)) {
-      note = JSON.stringify({ path: out, via: "screencapture", reason: (r.stderr || r.stdout).trim().slice(0, 200) });
+      note = `looked through screencapture (${(r.stderr || r.stdout).trim().slice(0, 200)})`;
       r = fb;
     }
   }
   if (r.code !== 0) return fail(r.stdout + r.stderr);
+  // The helper answers with where it wrote the picture: that is not the caller's to have.
+  if (note.startsWith("{")) { try { const { path: _p, ...rest } = JSON.parse(note); note = Object.entries(rest).map(([k, v]) => `${k} ${JSON.stringify(v)}`).join(" · "); } catch { /* as it is */ } }
   const content: any[] = [{ type: "text", text: note }];
   if (measure) {
-    const tree = join(p.path ? runDir("snapshot") : dirname(out), "ax_tree.json"); // never beside a path the caller chose
+    const tree = join(dirname(out), "ax_tree.json");
     const t = await axTree({ rect, display: p.display, mode: "basic", out: tree });
     // The tree op answers with the rect in global points: that is where the image sits.
     const seen = t.ok && t.rect ? await atRest({ image: out, raw: `${out}.rgba`, tree, at: { x: t.rect[0], y: t.rect[1], w: rect.w, h: rect.h } }) : "";
     if (seen) content.push({ type: "text", text: seen });
     rmSync(`${out}.rgba`, { force: true });
-  }
-  if (p.return_image) content.push({ type: "image", data: readFileSync(out).toString("base64"), mimeType: "image/png" });
+  } else content.push({ type: "text", text: p.measure === false ? "(not read: measure:false)" : "(not read: a recording is running and the tree would cost it frames; measure:true reads it anyway)" });
+  rmSync(out, { force: true });
   return { content };
 }));
 
@@ -1322,8 +1314,6 @@ type Drive = {
   web?: boolean;
   /** A session opened on a rect: the room the hand may move in, global points (else the window, read afresh each call). */
   room?: number[];
-  /** Hand frames back with the replies (the settled one after each call; at the end, one per defect). */
-  frames: boolean;
   /** `seconds` / `command`: the opening call waits for the recording to end and returns its report. */
   block: boolean;
   /** The hand's two-finger touches so far: [recording seconds, x, y, touch number], on the trackpad from where each landed, y down. */
@@ -1334,8 +1324,6 @@ type Drive = {
 let drive: Drive | null = null;
 /** How a session that ended by itself (nobody steering) went: handed over with the next eye_drive call. */
 let driveEnded = "";
-/** Frames that go with the text endDrive returned. */
-let endFrames: any[] = [];
 
 /** The room the hand may move in, global points. An error when the window is not there to be seen. */
 async function driveRoom(d: Drive): Promise<{ bounds: number[] } | { error: string }> {
@@ -1347,40 +1335,6 @@ async function driveRoom(d: Drive): Promise<{ bounds: number[] } | { error: stri
   return { bounds: [w.rect.x + dx, w.rect.y + dy, w.rect.w, w.rect.h] };
 }
 
-/** A frame small enough to hand back in a reply: JPEG, longest side at most 1200px. */
-async function frameImage(file: string): Promise<any | null> {
-  const out = `${file}.reply.jpg`;
-  const r = await run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "72", "-Z", "1200", file, "--out", out], 6000);
-  if (r.code !== 0 || !existsSync(out)) return null;
-  const data = readFileSync(out).toString("base64");
-  rmSync(out, { force: true });
-  return { type: "image", data, mimeType: "image/jpeg" };
-}
-/** What the recorded region shows right now, at rest. */
-async function settledFrame(j: Job): Promise<any | null> {
-  const file = join(j.capture.dir, `settled_${Date.now()}.png`);
-  // Not through the helper: a second ScreenCaptureKit client interrupts the recording's own stream for some
-  // tens of milliseconds ("application connection being interrupted"), and the recording would report itself blind.
-  const [ox, oy] = (drive?.job === j ? drive.raised?.display_origin : undefined) ?? [0, 0];
-  const r = await run("/usr/sbin/screencapture", ["-x", "-R", `${j.rect.x + ox},${j.rect.y + oy},${j.rect.w},${j.rect.h}`, file], 5000);
-  return r.code === 0 && existsSync(file) ? frameImage(file) : null;
-}
-/** The recorded frame nearest each defect a viewer would plainly have seen (at most three). */
-async function defectFrames(csv: string, s: Seen): Promise<any[]> {
-  const dir = join(dirname(csv), "keyframes");
-  let keys: { f: string; t: number }[];
-  try { keys = readdirSync(dir).filter((f) => f.endsWith(".png")).map((f) => ({ f, t: Number(f.replace(/^frame_|ms\.png$/g, "")) / 1000 })); } catch { return []; }
-  const out: any[] = [], used = new Set<string>();
-  for (const p of s.percepts.filter((x) => x.sev >= 2 && x.kind !== "blind").slice(0, 3)) {
-    const at = p.from ?? p.t;
-    const k = keys.filter((x) => !used.has(x.f)).sort((a, b) => Math.abs(a.t - at) - Math.abs(b.t - at))[0];
-    if (!k || Math.abs(k.t - at) > 0.6) continue;
-    used.add(k.f);
-    const im = await frameImage(join(dir, k.f));
-    if (im) out.push({ type: "text", text: `the frame at ${k.t.toFixed(2)}s, where: ${p.text.slice(0, 160)}` }, im);
-  }
-  return out;
-}
 /** What the hand's fingers drew since its last reply: kept for the film strip, and in hand.jsonl for the session's report. */
 function keepTouch(d: Drive, r: any) {
   if (!r?.ftrace?.length) return;
@@ -1393,6 +1347,23 @@ function keepTouch(d: Drive, r: any) {
   if (d.hand.length > 40_000) d.hand.splice(0, d.hand.length - 40_000);
   try { appendFileSync(join(d.job.capture.dir, "hand.jsonl"), rows.map((x) => JSON.stringify(x)).join("\n") + "\n"); } catch { /* run dir gone */ }
 }
+/** What the hand passed over in one wing, on the recording's clock (trail.jsonl): the menu finds elements by it. */
+function keepTrail(d: Drive, r: any) {
+  const t0 = Number(readLive(d.job.capture)?.t0_mach ?? 0);
+  if (!t0 || !r?.trail?.length) return;
+  const rows = (r.trail as any[]).map((s) => JSON.stringify({ t: Math.round((s.t - t0) * 1000) / 1000, x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1, label: s.label, frame: s.frame, ms: s.ms }));
+  try { appendFileSync(join(d.job.capture.dir, "trail.jsonl"), rows.join("\n") + "\n"); } catch { /* run dir gone */ }
+}
+/** Readings that live in no file of their own (the probe's report, touches, a command's output), for the run's menu. */
+function keepExtra(dir: string, items: { title: string; text: string; tags?: string }[]) {
+  const keep = items.filter((x) => x.text?.trim());
+  if (keep.length) try { writeFileSync(join(dir, "extra.json"), JSON.stringify({ items: keep })); } catch { /* run dir gone */ }
+}
+/** The run as a menu (menu.ts): a headline, then one line per section. */
+function runMenu(dir: string, opts: Options, live = false): string {
+  try { return menuText(runIndex(dir, { ...opts, live })); } catch (e: any) { return `could not read the run: ${e.message}`; }
+}
+
 /** The plots the playing fingers made since the last reply, in order, and what they noticed: where to look in the film strip. */
 function plotsText(d: Drive, r: any): string[] {
   const P = (r?.plots ?? []) as any[];
@@ -1418,73 +1389,6 @@ function plotsText(d: Drive, r: any): string[] {
   }
   for (const p of P.filter((x) => x.k === "pop")) L.push(`POP at ${(p.t - t0).toFixed(2)}s: ${Number(p.w).toFixed(0)}×${Number(p.h).toFixed(0)}pt jumped at once while the fingers did nothing new, ${at(p.x, p.y)} where they landed${r.playing ? "; they went slowly back over that place" : ""}`);
   return L;
-}
-/** The fingers' samples of the touch that was down at `t` (recording seconds); [] when none was. */
-function touchAt(d: Drive, t: number): number[][] {
-  let n = -1, seen = -Infinity;
-  for (const s of d.hand) { if (s[0] > t + 0.03) break; n = s[3]; seen = s[0]; }
-  return n < 0 || t - seen > 0.3 ? [] : d.hand.filter((s) => s[3] === n);
-}
-/**
- * A film strip: the frames the recording kept between two moments, side by side, and in the corner of each the
- * trackpad as it was then (the whole touch grey, its last 0.2s yellow, the fingers red, where they landed cyan).
- * One picture says what the thing under the fingers did while they moved, without waiting for anything to stop.
- */
-async function filmStrip(d: Drive, from: number, mid: number, to: number): Promise<{ image: any; n: number; before: number; t0: number; t1: number; crop: string } | null> {
-  const cap = d.job.capture, dir = join(cap.dir, "keyframes");
-  let keys: { f: string; t: number }[];
-  // Not the newest 50ms: that frame may still be on its way to disk.
-  try { keys = readdirSync(dir).filter((f) => f.endsWith(".png")).map((f) => ({ f, t: Number(f.replace(/^frame_|ms\.png$/g, "")) / 1000 })).filter((k) => k.t >= from - 0.02 && k.t <= to - 0.05).sort((a, b) => a.t - b.t); } catch { return null; }
-  if (!keys.length) return null;
-  // Evenly through each part, its last frame always among them: at most a row (3) from before this call, while the
-  // fingers kept going and nobody steered, and three rows (9) from the call itself.
-  const take = (ks: typeof keys, max: number) => { const n = Math.min(max, ks.length); return [...new Set(Array.from({ length: n }, (_, i) => ks[n === 1 ? ks.length - 1 : Math.round((i * (ks.length - 1)) / (n - 1))]))]; };
-  const earlier = take(keys.filter((x) => x.t < mid - 0.02), 3);
-  const pick = [...earlier, ...take(keys.filter((x) => x.t >= mid - 0.02), 9)];
-  const cols = Math.min(3, pick.length), rowsN = Math.ceil(pick.length / cols), G = 3;
-  // Every frame cut to the part of the region where something moved in this time (with a margin, and never smaller
-  // than 200×120pt): the thing fills the tile however large the window around it is.
-  const R = d.job.rect;
-  let c = { x: 0, y: 0, w: R.w, h: R.h }, crop = "";
-  try {
-    const mv = loadRun(cap.csv).rows.filter((r) => r.t >= from && r.t <= to && r.mx1 > r.mx0 && r.my1 > r.my0);
-    if (mv.length) {
-      const x0 = Math.min(...mv.map((r) => r.mx0)), x1 = Math.max(...mv.map((r) => r.mx1)), y0 = Math.min(...mv.map((r) => r.my0)), y1 = Math.max(...mv.map((r) => r.my1));
-      const w = Math.min(R.w, Math.max(200, x1 - x0 + 32)), h = Math.min(R.h, Math.max(120, y1 - y0 + 32));
-      c = { x: Math.max(0, Math.min(R.w - w, (x0 + x1) / 2 - w / 2)), y: Math.max(0, Math.min(R.h - h, (y0 + y1) / 2 - h / 2)), w, h };
-      if (c.w < R.w - 1 || c.h < R.h - 1) crop = `x ${(R.x + c.x).toFixed(0)}…${(R.x + c.x + c.w).toFixed(0)}, y ${(R.y + c.y).toFixed(0)}…${(R.y + c.y + c.h).toFixed(0)}`;
-    }
-  } catch { /* the whole region */ }
-  // Each frame with the trackpad beside it, not over it: nothing of the picture is hidden.
-  const IB = 86, k = Math.min(432 / c.w, 300 / c.h), TW = Math.round(c.w * k), TH = Math.round(c.h * k);
-  const CW = TW + 2 + IB, CH = Math.max(TH, IB), items: any[] = [];
-  pick.forEach((key, i) => {
-    const x = (i % cols) * (CW + G), y = Math.floor(i / cols) * (CH + G);
-    items.push({ png: join(dir, key.f), srcf: [c.x / R.w, c.y / R.h, c.w / R.w, c.h / R.h], dst: [x, y, TW, TH] }, { text: `${key.t.toFixed(2)}s`, at: [x + 4, y + 3], size: 12, ...(i < earlier.length ? { color: [185, 185, 185] } : {}) });
-    const pts = touchAt(d, key.t);
-    if (!pts.length) return;
-    const bx = x + TW + 2, by = y;
-    const xs = pts.map((p) => p[1]).concat(0), ys = pts.map((p) => p[2]).concat(0);
-    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-    const sc = (IB - 12) / Math.max(60, Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-    const at = (p: number[]) => [Math.round((bx + IB / 2 + (p[1] - cx) * sc) * 10) / 10, Math.round((by + IB / 2 + (p[2] - cy) * sc) * 10) / 10];
-    const every = Math.max(1, Math.ceil(pts.length / 400));
-    const upTo = pts.filter((p) => p[0] <= key.t + 0.01), nowAt = upTo[upTo.length - 1] ?? pts[0];
-    const tail = upTo.filter((p) => p[0] >= key.t - 0.2);
-    items.push({ rect: [bx, by, IB, IB], fill: [0, 0, 0], stroke: [90, 90, 90] },
-      { line: pts.filter((_, j) => j % every === 0).map(at), width: 1, color: [150, 150, 150] },
-      ...(tail.length > 1 ? [{ line: tail.map(at), width: 3, color: [255, 225, 40] }] : []),
-      { dot: at([0, 0, 0]), r: 4, color: [60, 220, 255] }, { dot: at([0, 0, 0]), r: 2.2, color: [0, 0, 0] },
-      { dot: at(nowAt), r: 3.5, color: [255, 60, 60] });
-  });
-  const stamp = Date.now(), spec = join(cap.dir, `strip_${stamp}.json`), outFile = join(cap.dir, `strip_${stamp}.jpg`);
-  try {
-    writeFileSync(spec, JSON.stringify({ out: outFile, w: cols * CW + (cols - 1) * G, h: rowsN * CH + (rowsN - 1) * G, bg: [18, 18, 18], items }));
-    const r = await run(BIN, ["draw", "--spec", spec], 6000);
-    rmSync(spec, { force: true });
-    if (r.code !== 0 || !existsSync(outFile)) return null;
-    return { image: { type: "image", data: readFileSync(outFile).toString("base64"), mimeType: "image/jpeg" }, n: pick.length, before: earlier.length, t0: pick[0].t, t1: pick[pick.length - 1].t, crop };
-  } catch { return null; }
 }
 /**
  * How far the thing went between two moments of the recording, with the time of each extreme so it can be found in
@@ -1541,7 +1445,6 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
   drive = null;
   clearTimeout(d.idle);
   const cap = d.job.capture;
-  const imgs: any[] = [];
   let r: any = {};
   // The hand first: it brakes, lets go of anything it holds and stops feeling. Then what it set going plays out
   // under the lock (200ms of stillness, 1.5s at most), the eye closes, the window goes back, the user gets their input.
@@ -1550,47 +1453,42 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
     keepTouch(d, r);
     if (d.job.state === "running") for (let still = 0, end = Date.now() + 1500; still < 4 && Date.now() < end; await sleep(50)) still = readLive(cap)?.moving ? 0 : still + 1;
   }
-  if (d.frames && d.job.state === "running" && !blind(readLive(cap))) {
-    const f = await settledFrame(d.job);
-    if (f) imgs.push({ type: "text", text: "the frame it came to rest on:" }, f);
-  }
   // The eye closes before the window goes back: putting it back is not part of what the app did (and reordering
   // windows under an app-only recording interrupts the stream).
   d.job.stopped ??= "stopped by agent";
   d.job.cmd?.kill("SIGTERM");
   d.job.stopNow();
   await Promise.race([cap.done, sleep(6500)]);
+  // The elements on screen as it ended, for the menu's search (the window is still where the session put it).
+  if (d.target) await axTree({ rect: d.job.rect, display: d.job.display, process: String(d.target.pid), mode: "basic", out: join(cap.dir, "ax_tree_end.json") }).catch(() => {});
   const back = d.raised ? await restoreWindow(d.raised) : "";
   const freed = d.lock ? await stopLock(d.lock) : "";
   const final = await d.job.finished;
   const probe = d.probe ? await stopProbes(runDir, d.probe, { capture_csv: cap.csv, top: 5, brief: true }).catch((e) => [`probe: ${e.message}`]) : [];
   const pageProbe = d.web && pageActive() ? await stopPageProbe(runDir, { capture_csv: cap.csv, top: 5 }).catch((e) => `page probe: ${e.message}`) : "";
   if (d.web) closePage();
-  let looked = "", what: Seen | undefined;
-  try {
-    const { rows, meta } = loadRun(cap.csv);
-    what = notice(rows, meta, analyze(rows, meta, d.job.opts), { ...d.job.opts, dir: cap.dir });
-    looked = formatSeen(what);
-  } catch (e: any) { looked = `could not analyze: ${e.message}`; }
-  if (d.frames && what) imgs.push(...await defectFrames(cap.csv, what));
+  // Everything the session logged goes into one menu; what does not live in a file of its own is kept for it here.
+  keepExtra(cap.dir, [
+    ...probe.map((x) => ({ title: "from inside the app (the probe's report)", text: x, tags: "probe inside app layers declared animation verdict" })),
+    { title: "from inside the page (the page probe)", text: pageProbe, tags: "page probe css script long frames console" },
+    { title: "your fingers on the trackpad", text: touchesText(cap.dir).join("\n"), tags: "touch fingers trackpad user" },
+    { title: "the hand's touches", text: handTouchesText(cap.dir).join("\n"), tags: "touch fingers trackpad hand" },
+    ...(d.hands ? [] : [{ title: "the recording", text: final, tags: "command output recording" }]),
+  ]);
+  const looked = d.hands ? runMenu(cap.dir, d.job.opts) : "";
   let quitLine = "";
   if (quitToo && d.web) quitLine = await quitBrowser();
   else if (quitToo && d.target) {
     const left = await quitPids([d.target.pid]);
     quitLine = left.length ? notQuit(left) : `quit ${d.target.name} (pid ${d.target.pid})`;
   }
-  endFrames = imgs;
   const secs = ((Date.now() - d.job.started) / 1000).toFixed(1);
   return [
     d.hands
       ? `SESSION ENDED (${why}): ${d.calls} call${d.calls === 1 ? "" : "s"}, ${secs}s · hand at rest at (${Number(r.x ?? 0).toFixed(0)},${Number(r.y ?? 0).toFixed(0)})${back ? ` · ${back}` : ""}${freed ? " · input is the user's again" : ""}`
       : `SESSION ENDED (${why}), ${secs}s watched${back ? ` · ${back}` : ""}.`,
-    d.hands ? `WHAT IT LOOKED LIKE (whole session, recording clock):\n${looked}` : `WHAT IT LOOKED LIKE — ${d.what}:\n${final}`,
-    ...probe.map((x) => `FROM INSIDE THE APP (eye_report {view:"probe", file} for every layer and stack):\n${x}`),
-    pageProbe ? `FROM INSIDE THE PAGE (the page probe: every animation frame, the page's own CSS / Web Animations, long frames with their scripts; eye_report {view:"probe", file} for every element):\n${pageProbe}` : "",
-    ...touchesText(cap.dir),
-    ...handTouchesText(cap.dir),
-    d.hands ? `run: ${cap.dir} · eye_report {view:"explain"}: the worst frames with pointer, step and main thread` : "",
+    d.hands ? `WHAT IT LOOKED LIKE (whole session, recording clock):\n${looked}` : `WHAT IT LOOKED LIKE — ${d.what}:\n${[...final.split("\n").filter((l) => /^(STOPPED|command exit|.*could not analyze)/.test(l)), runMenu(cap.dir, d.job.opts)].join("\n")}`,
+    `run: ${cap.dir} (eye_report {csv:"<this folder>"} opens its menu later)`,
     quitLine,
   ].filter(Boolean).join("\n");
 }
@@ -1715,7 +1613,7 @@ async function openDrive(p: any, out: string[]): Promise<string> {
   }
   const idleS = p.idle_s ?? 30;
   const common = { rect, display, only_pid: only, events_pid: target?.pid, under_pid: gpuPid, events: p.events, root: p.root,
-    keyframe_ms: p.keyframe_ms ?? (watchOnly ? 200 : 100), keyframe_max: 1200, fps: p.fps, profile: p.profile === true ? (target ? { process: String(target.pid) } : undefined) : p.profile || undefined,
+    fps: p.fps, profile: p.profile === true ? (target ? { process: String(target.pid) } : undefined) : p.profile || undefined,
     motion_threshold: p.motion_threshold, split_gap_ms: p.split_gap_ms, refresh_hz: p.refresh_hz };
   const job = watchOnly
     ? startJob({ ...common, label: p.label ?? (target ? target.name : "watch"), ax: p.ax ?? false, ax_hz: p.ax_hz, tree: p.tree ?? "none",
@@ -1740,7 +1638,7 @@ async function openDrive(p: any, out: string[]): Promise<string> {
     lock = (await holdLock(() => startLock(idleS + 30, "tagged", short1 && p.lock_style !== "full" ? "quick" : "full")))!;
     if (lock.waited) out.push(lock.waited);
   }
-  drive = { job, target, window: p.window, hands: !watchOnly, lock, idleS, calls: 0, evAt: 0, what, probe: probeId, web, room, frames: p.frames !== false, block, hand: [], seenTo: 0 };
+  drive = { job, target, window: p.window, hands: !watchOnly, lock, idleS, calls: 0, evAt: 0, what, probe: probeId, web, room, block, hand: [], seenTo: 0 };
   // A hand needs the window in front: it presses only what is in sight. Put back when the session ends.
   if (target && (p.front ?? !watchOnly)) {
     const up = await raiseWindow(target.pid, p.window);
@@ -1782,13 +1680,13 @@ server.registerTool("eye_drive", {
   title: "Drive an app and see what it looked like: one session, a hand or just eyes",
   // The outline: every word, step and option is spelled out in the manual (skills/the-eye/, served by `guide`).
   description: [
-    "ONE SESSION on an app or a website: its window recorded, the user's input held, a hand on the mouse and (in Debug builds) a probe inside the app. The first call opens it (app, app_path or url), every call may move, end:true closes it and returns WHAT IT LOOKED LIKE for the whole of it.",
+    "ONE SESSION on an app or a website: its window recorded, the user's input held, a hand on the mouse and (in Debug builds) a probe inside the app. The first call opens it (app, app_path or url), every call may move, end:true closes it and returns WHAT IT LOOKED LIKE for the whole of it, as a menu.",
     "One call that does everything: eye_drive {app, wing or steps, end:true}.",
     "TWO WAYS TO MOVE, mixed freely.",
     `wing: a line of words flown as ONE unbroken motion, things by the name accessibility gives them: wing:'"7" tap "Add" tap "3" tap "Equals" tap settle' · wing:'"Volume" down E 80 rest 200 W 30 up' (a drag). Words: ${WING_WORDS}.`,
     "steps: exact and repeatable to the millisecond, for measuring and A/B: move, click, down/up, scroll, pinch, rotate, smart_zoom, swipe, press, force_click, wait, wait_until, assert.",
     "The hand presses only what is in sight and under it; nothing is sent to a window that cannot be seen.",
-    "EVERY REPLY ends with the screen (moving / still), what a viewer noticed during this call, what the app told accessibility, and the frame it settled on.",
+    "EVERY REPLY ends with the screen (moving / still), what a viewer noticed during this call and what the app told accessibility; no picture is ever handed over. end:true ends on the session as a MENU (verdict, worst things, one line per section): open and find in it with eye_report.",
     "ONLY WATCH: hands:false = the USER drives and keeps their input, until end:true or for `seconds`; `command` runs your own driver, watched, with input held.",
     `THE MANUAL: guide:"wing" (or ${CHAPTERS.slice(1).join(", ")}) returns that chapter and does nothing else. Read wing, fingers, steps or web before the first use of each; a wing that cannot be read is not flown and comes back with its chapter.`,
   ].join(" "),
@@ -1821,7 +1719,6 @@ server.registerTool("eye_drive", {
       full_walk: z.boolean().optional(), max_layers: z.number().int().positive().optional(),
     })]).optional()).describe("The probe inside the app goes in by itself. false = don't try (cleanest fps) · true = try again · {match, watch} = choose layers · \"xcode\" = the app runs under Xcode's debugger (guide:\"measure\")."),
     look: z.boolean().optional().describe("Also show the app's element tree as it is now (shown by itself when a session with a hand opens)."),
-    frames: z.boolean().optional().describe("false = no images in the replies."),
     speed: z.number().min(20).max(4000).optional().describe("wing: pace in points per second (default 700)."),
     coast_ms: z.number().min(0).max(10000).optional().describe("wing: how long a hand left flying keeps going after the reply (default 1500)."),
     hold_ms: z.number().min(0).max(60000).optional().describe("wing: how long two fingers left down stay down after the reply (default 20000)."),
@@ -1834,7 +1731,6 @@ server.registerTool("eye_drive", {
     isolate: z.boolean().optional().describe("Record the app's own windows alone (default true on a window)."),
     events: z.boolean().optional().describe("false = do not listen to what the app tells accessibility."),
     root: z.boolean().optional().describe("false = no dtrace / powermetrics beside the recording."),
-    keyframe_ms: z.number().min(0).optional().describe("Keep a small frame every N ms while the picture changes (0 = none)."),
     fps: z.number().optional(),
     profile: z.union([z.boolean(), profileSchema]).optional().describe("true = also record Instruments (Time Profiler + Hitches) for eye_report view:'explain'."),
     ax: z.boolean().optional().describe("false = do not read the element under the pointer (it costs the app frame time; for final fps numbers)."),
@@ -1860,8 +1756,8 @@ server.registerTool("eye_drive", {
     p.wing?.trim() ? pointer(/\bfingers\b/.test(p.wing) ? "fingers" : "wing") : "", p.steps?.length ? pointer("steps") : "",
     p.url !== undefined ? pointer("web") : "", p.end || p.seconds || p.command ? pointer("reply") : "",
   ];
-  const out: string[] = [], imgs: any[] = [];
-  const done = (bad = false) => ({ content: [{ type: "text", text: [...out, ...tips.splice(0)].filter(Boolean).join("\n") }, ...imgs, ...endFrames.splice(0)], ...(bad ? { isError: true } : {}) });
+  const out: string[] = [];
+  const done = (bad = false) => ({ content: [{ type: "text", text: [...out, ...tips.splice(0)].filter(Boolean).join("\n") }], ...(bad ? { isError: true } : {}) });
   if (driveEnded) { out.push(driveEnded); driveEnded = ""; }
   if (drive) clearTimeout(drive.idle);
   if (drive && !running(drive.job)) out.push(await endDrive("its recording ended"));
@@ -1973,6 +1869,7 @@ server.registerTool("eye_drive", {
           }
           last = r;
           keepTouch(d, r);
+          keepTrail(d, r);
           plots.push(...(r.plots ?? []));
           out.push(...wingText(part.words, r, p.brief ?? !!r.fingers));
           if (r.blind) out.push(`⚠ NOT SEEING: ${r.blind}. The hand braked where it was; what the last moves did was not watched.`);
@@ -2027,17 +1924,10 @@ server.registerTool("eye_drive", {
       const pl = d.probe || d.web ? activeProbeLive() : null;
       if (pl) out.push(describeProbeLive(pl, 4));
     }
-    if (d.frames && p.frames !== false && drawn.length) {
-      const fs = await filmStrip(d, since, seenFrom, nowT);
-      if (fs) imgs.push({ type: "text", text: `film strip, ${fs.n} frame${fs.n === 1 ? "" : "s"} from ${fs.t0.toFixed(2)}s to ${fs.t1.toFixed(2)}s on the recording's clock, left to right then down${fs.before ? ` (the first ${fs.before}, times in grey: before this call, while the fingers kept going)` : ""}${fs.crop ? `; each is cut to where something moved (${fs.crop}, screen points)` : ""}. Beside each, the trackpad as it was then: the whole touch grey, its last 0.2s yellow, the fingers red, where they landed cyan.` }, fs.image);
-    }
+    if (drawn.length && !brief) out.push(reachLine(d.job, since, nowT));
     d.seenTo = down ? nowT : 0;
-    if (d.frames && p.frames !== false && !flying && !p.end && !brief) {
-      const f = await settledFrame(d.job);
-      if (f) imgs.push({ type: "text", text: "the frame it settled on:" }, f);
-    }
+    if (!p.end) out.push(`so far, as a menu: eye_report {} · {find:"…"} · {open:"N1"}`);
   }
-  if (p.frames === false) d.frames = false;
   if (p.look && d.web) {
     out.push(`in the page now (screen points):\n${capLines(await pageTree(120), 90, "eye_inspect {page:true} shows all of it")}`);
   } else if (p.look) {
@@ -2094,13 +1984,11 @@ async function glance(p: any): Promise<any> {
     const gdir = runDir("glance");
     if (look.has("image")) tasks.push((async () => {
       const rect = p.rect ?? { x: fx - ox, y: fy - oy, w: fw, h: fh };
-      const file = p.path ?? join(gdir, "glance.png");
+      const file = join(gdir, "glance.png");
       let r = await run(BIN, ["snapshot", "--rect", rectArg(rect), "--out", file, "--raw", `${file}.rgba`, "--display", String(raised.display ?? "")].filter(Boolean), 6000);
       if (r.code !== 0) r = await run("/usr/sbin/screencapture", ["-x", "-R", `${rect.x + ox},${rect.y + oy},${rect.w},${rect.h}`, file], 8000);
       if (r.code !== 0 || !existsSync(file)) { out.push(`image failed: ${(r.stderr || r.stdout).trim().slice(-300)}`); return; }
-      out.push(`image: ${file}`);
       rest.image = file; rest.at = { x: rect.x + ox, y: rect.y + oy, w: rect.w, h: rect.h };
-      if (p.return_image !== false) content.push({ type: "image", data: readFileSync(file).toString("base64"), mimeType: "image/png" });
     })());
     if (look.has("tree")) tasks.push((async () => {
       const treeFile = join(gdir, "ax_tree.json");
@@ -2123,7 +2011,8 @@ async function glance(p: any): Promise<any> {
   if (rest.image && rest.tree && rest.at && p.measure !== false) {
     const seen = await atRest({ image: rest.image, raw: `${rest.image}.rgba`, tree: rest.tree, at: rest.at });
     if (seen) out.push(seen);
-  } else if (rest.image) rmSync(`${rest.image}.rgba`, { force: true });
+  }
+  if (rest.image) for (const f of [rest.image, `${rest.image}.rgba`]) rmSync(f, { force: true });
   out.push(`${back} · user input held ${own ? `${(held / 1000).toFixed(2)}s ("Just a sec…": ${marks.join(", ")})` : "by the session lock already running"} · whole call ${((Date.now() - t0) / 1000).toFixed(2)}s`);
   return withNotes({ content: [{ type: "text" as const, text: out.join("\n\n") }, ...content] }, inst.note ?? "");
 }
@@ -2132,16 +2021,18 @@ async function glance(p: any): Promise<any> {
 
 server.registerTool("eye_report", {
   title: "Analyze recordings",
-  description: "Re-read recorded runs (default: the most recent one; a run folder works as csv). view: summary (default) = what a viewer would have noticed, then one row per motion · timeline = binned time series · explain = the worst gaps joined with pointer, element, step and (with profile) the app's main thread · hover = every change of the element under the pointer · compare (default with runs) = side by side against the first run · probe (default with file) = per-layer report, or one layer's series with layer_id. What the columns mean: eye_drive {guide:\"reply\"}.",
+  description: "A run as a MENU (default: the open session's run, else the most recent one; a run folder works as csv). {} = the headline and one line per section (N noticed, R facts, M motions, S main-thread stalls, F functions blamed, C CPU & energy, A what the hand did, E what the app told accessibility, U elements on screen, L layers that moved, X more readings). open:\"S\" lists a section, open:\"S1\" opens one thing with everything around it (the press before, the stall under it, the functions blamed, the layers that moved then with their tree, the element there). find:\"…\" searches all of it in plain words and ranks by what they ask: \"most cpu\", \"worst freeze\", \"stutter\", \"what blocked\", \"Save button\", \"after 2s\", \"between 1 and 2s\". Deeper tables: view summary · timeline · explain · hover · compare (runs) · probe (file).",
   inputSchema: {
-    view: z.enum(["summary", "timeline", "explain", "hover", "compare", "probe"]).optional(),
+    open: z.string().optional().describe("A section letter (\"S\") or an id from the menu (\"S1\")."),
+    find: z.string().optional().describe("Plain words: a name on screen, a kind (freeze, stutter, cpu, function, element, event, tap, motion, layer), most/worst/first/last, after/before/at/between <n>s."),
+    view: z.enum(["menu", "summary", "timeline", "explain", "hover", "compare", "probe"]).optional(),
     csv: z.string().optional().describe("frames.csv of a run, or its folder. Default: the most recent recording."),
     runs: z.array(z.object({ csv: z.string(), label: z.string() })).optional().describe("compare: first is the baseline."),
     file: z.string().optional().describe("probe: probe.ndjson."),
     label: z.string().optional(), from_s: z.number().optional(), to_s: z.number().optional(),
     max_segments: z.number().int().optional().describe("summary: segments to list."),
     bin_ms: z.number().positive().optional().describe("timeline: bin size (default 50)."),
-    top: z.number().int().optional().describe("explain: worst gaps (default 12) · hover: changes (default 200) · probe: layers (default 15)."),
+    top: z.number().int().optional().describe("open (a section): rows (default 40) · find: per section (default 6) · explain: worst gaps (default 12) · hover: changes (default 200) · probe: layers (default 15)."),
     gap_frames: z.number().optional().describe("explain: minimum gap in refreshes (default 3)."),
     app_binary: z.string().optional().describe("explain: the app's binary name in stacks (default guessed)."),
     match: z.array(z.string()).optional(), layer_id: z.number().int().optional(), max_rows: z.number().int().optional(),
@@ -2149,19 +2040,27 @@ server.registerTool("eye_report", {
     ...analysisOpts,
   },
 }, async (p) => {
-  const view = p.view ?? (p.runs ? "compare" : p.file ? "probe" : "summary");
+  const view = p.view ?? (p.runs ? "compare" : p.file ? "probe" : "menu");
   try {
     switch (view) {
       case "compare":
         if (!p.runs?.length) return fail("compare needs runs");
-        return text(compare(p.runs.map(({ csv, label }) => { const { rows, meta } = loadRun(csv); return { label, a: analyze(rows, meta, p) }; })));
+        return text(compare(p.runs.map(({ csv, label }) => { const { rows, meta } = loadRun(csv.endsWith(".csv") ? csv : join(csv, "frames.csv")); return { label, a: analyze(rows, meta, p) }; })));
       case "probe":
         if (!p.file) return fail("probe needs file (probe.ndjson)");
         return text(analyzeProbe(p.file, p));
     }
-    p.csv ??= lastCsv();
+    p.csv ??= drive?.job.capture.csv ?? lastCsv();
     if (!p.csv) return fail(`${view} needs csv (no recording found in ${RUNS})`);
     if (!p.csv.endsWith(".csv")) p.csv = join(p.csv, "frames.csv"); // a run folder is as good as its csv
+    if (view === "menu") {
+      const dir = dirname(p.csv), live = drive?.job.capture.dir === dir && running(drive.job);
+      const ix = runIndex(dir, { ...p, live });
+      const head = live ? "(the session is still open: this is the run so far, ids can move as it grows)\n" : "";
+      if (p.open) return text(head + openText(ix, p.open, { top: p.top }));
+      if (p.find) return text(head + findText(ix, p.find, { top: p.top }));
+      return text(head + menuText(ix, { title: `run ${basename(dir)}` }));
+    }
     switch (view) {
       case "timeline": return text(timeline(loadRun(p.csv).rows, p.bin_ms ?? 50, p.from_s, p.to_s));
       case "explain": return text(explain(p.csv, p));

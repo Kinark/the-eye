@@ -3,10 +3,11 @@
 ## Every eye_drive reply
 
 What the hand did (elements passed over, presses, where it is now), then the screen (moving / still), what a viewer
-noticed during this call, what the app told accessibility, and the frame the screen settled on. `end:true` adds the
-report for the whole session, with the recorded frame at each ✗.
+noticed during this call and what the app told accessibility. `end:true` ends on the session as a MENU (below):
+the verdict, the worst things noticed, and one line per section of what was logged.
 
-FRAMES come back unasked. Look at them; they are the picture the numbers describe.
+No frame is handed over, ever: the eye reads them and says what they show (the words below, the at-rest reading of
+`eye_snapshot`). There is no picture to look at and none is needed.
 
 ## WHAT IT LOOKED LIKE
 
@@ -17,7 +18,7 @@ viewer would have noticed: freezes, judder, jumps, flashes, slow answers to inpu
 - ~ = visible if you look
 - · = a fact, not a defect
 
-Read the verdict; go to `eye_report` only when you need numbers.
+Read the verdict; open what you need from the menu.
 
 NOT SEEN IN FULL, SAW NOTHING or "⚠ NOT SEEING" mean exactly that: do not report on that stretch as if you had
 watched it. THE EYE WAS SHUT names a stretch the capture missed.
@@ -77,13 +78,40 @@ line, uneven gaps, overlaps, a label cut by the window, the shape of each corner
 radius). The rules are narrow on purpose: an empty line means "nothing plainly off", not "perfect".
 `measure:false` skips it.
 
-## eye_report
+## The menu (eye_report)
 
-Re-reads a finished run (default: the most recent; a run folder works as `csv`).
+`eye_report {}` is the open session's run (else the most recent; `csv` takes a run folder). The session's last reply
+ends on the same menu. Every thing the run logged has an id: a section letter and a number.
+
+| section | what is in it |
+|---|---|
+| N | what a viewer noticed, worst first (✗ ~ ⚠), each with its why |
+| R | the facts: answers to presses with their latency, what moved each motion |
+| M | the motions: fps, hitches, worst gap, extent, the engine |
+| S | main-thread stalls the probe measured: how long, the app's own code, the leaf, the stack |
+| F | functions blamed, by main-thread time across the stalls (and Instruments samples with `profile`) |
+| C | CPU and energy: the whole run, then each quarter second (CPU %, mJ, wakeups, GPU mW and window server as root) |
+| A | what the hand did: each press, scroll, gesture, on what and where |
+| E | what the app told accessibility, placed against the presses and the motions |
+| U | the elements on screen as the session ended (role, name, frame, what they sit in, what the hand did there) |
+| L | the layers (or page elements) that moved, by how far, with their place in the layer tree |
+| X | more readings: the probe's own report, the page probe, under the pixels, touches, a command's output |
+
+- `open:"S"` lists a section; `open:"S1"` opens one thing and AROUND IT: the press before it, the stall under it,
+  what was noticed and moving then, the cost then, what the app said, the layers that moved most then (each with its
+  tree), the functions blamed, and the element and layer at its place on screen.
+- `find:"…"` searches everything in plain words and answers grouped by section. Kind words pick sections (freeze,
+  stutter, jump, cpu / energy / heavy, function / blame / why, element / button / field, event, tap / press, motion /
+  spring, layer / view / tree, slow / latency); most / worst / longest rank by what that section measures, least
+  the other way, first / last by time; `after 2s`, `before 3s`, `at 1.2s`, `between 1 and 2s` narrow the time; any
+  other word or "quoted phrase" must appear (a name on screen, a function, a role).
+- A session still open: the menu is the run so far, and ids can move as it grows.
+
+The tables underneath, for numbers:
 
 | view | |
 |---|---|
-| `summary` (default) | what a viewer would have noticed, then one row per motion: fps = new images per second against the display refresh; stall% = observed refreshes with no new image (a lower bound); hitch = a gap ≥ 1.5 frames, long ≥ 3; jumps = abrupt speed changes of the moving edge; w/h = its extent in points |
+| `summary` | what a viewer would have noticed, then one row per motion: fps = new images per second against the display refresh; stall% = observed refreshes with no new image (a lower bound); hitch = a gap ≥ 1.5 frames, long ≥ 3; jumps = abrupt speed changes of the moving edge; w/h = its extent in points |
 | `timeline` | binned time series (frames, idle, worst gap, % moved, luma, extent); `bin_ms` default 50 |
 | `explain` | the worst on-screen gaps joined with where the pointer was, the element under it, the step that ran and, with `profile`, the app's main thread |
 | `hover` | every change of the element under the pointer |

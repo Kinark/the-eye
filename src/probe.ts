@@ -3,7 +3,7 @@
 // swift/EyeProbe.swift, loaded into the target through a debugger (lldb, or Xcode's own session).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { sym, whyGap, type Stall, type Stalls } from "./notice.ts";
@@ -558,6 +558,8 @@ export async function stopProbes(runDir: (label?: string) => string, id?: string
     // The complete stall log goes next to the capture it explains (eye_report summary / explain read it there).
     const st = readStalls(dest, r.target.name, r.target.pid);
     if (st) for (const d of new Set([dir, ...(o.capture_csv ? [dirname(o.capture_csv)] : [])])) { try { writeFileSync(join(d, "stalls.json"), JSON.stringify(st)); } catch { /* gone */ } }
+    // The capture's run points at the layers too: its menu lists what moved.
+    if (o.capture_csv) { try { const l = join(dirname(o.capture_csv), "probe.ndjson"); rmSync(l, { force: true }); symlinkSync(dest, l); } catch { /* gone */ } }
     try { r.final = analyzeProbe(dest, { ...o, name: r.target.name }); } catch (e: any) { r.final = `could not analyze ${dest}: ${e.message}`; }
     out.push(r.final);
   }

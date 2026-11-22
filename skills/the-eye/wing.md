@@ -60,7 +60,7 @@ The next wing turns it from the speed it has.
 Every element the pointer passed over, in order, with the stretch it covered and for how long; each press, where it
 happened and on what; where the hand is now; if it is still flying, what lies ahead on its line and in how many
 milliseconds. Then, as after every call: the screen (moving or still), what a viewer noticed during this call, what
-the app told accessibility, and the frame it settled on. The element tree is shown when a session with a hand opens
+the app told accessibility. The element tree is shown when a session with a hand opens
 (`look:true` shows it again): take the names for the next wing from it.
 
 A wing that cannot be read is not flown at all: the reply names the word and nothing is sent.

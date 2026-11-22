@@ -5,7 +5,7 @@
 // scripts that ran in them, slow answers to input and layout shifts. At the end it becomes a probe.ndjson in
 // EyeProbe's own format on the capture's clock, so probe.ts / notice.ts read a website exactly like an app.
 import { execFile, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -611,6 +611,7 @@ export async function stopPageProbe(runDir: (label?: string) => string, o: { cap
   out.push(JSON.stringify({ k: "E", t: Math.max(mach(Date.now()), ...ticks.slice(-1).map((x) => mach(x.t!))), reason: "session ended" }));
   writeFileSync(dest, out.join("\n") + "\n");
   for (const d of new Set([dir, ...(o.capture_csv ? [dirname(o.capture_csv)] : [])])) { try { writeFileSync(join(d, "stalls.json"), JSON.stringify(st)); } catch { /* gone */ } }
+  if (o.capture_csv) { try { const l = join(dirname(o.capture_csv), "probe.ndjson"); rmSync(l, { force: true }); symlinkSync(dest, l); } catch { /* gone */ } }
   let report: string;
   try { report = analyzeProbe(dest, { capture_csv: o.capture_csv, name, top: o.top, web: true }); } catch (e: any) { report = `could not analyze ${dest}: ${e.message}`; }
   // Times relative to the capture, like the rest of the report.
