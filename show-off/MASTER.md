@@ -75,7 +75,7 @@ Nothing here imitates the-eye. No drawn pointer, no canned reply: with no probe 
 
 ## Install
 
-Two ways, on the house segmented control: the MCP line with this checkout's real path, or the two plugin commands.
+Two ways, on the house segmented control: the MCP line that runs the repo from GitHub (`bunx --bun github:Kinark/the-eye`), or the two plugin commands.
 The plate keeps the taller height, so nothing under it moves on the switch. The text swaps; nothing crossfades.
 
 ## The witness (`js/witness.js`)

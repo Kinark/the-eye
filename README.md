@@ -735,7 +735,13 @@ OpenCode (`opencode.jsonc`):
 } }
 ```
 
-Claude Code: `claude mcp add the-eye -- bun /path/to/the-eye/src/index.ts`
+Claude Code, straight from the repo (no checkout; `--bun` because the entry point is TypeScript):
+
+```sh
+claude mcp add the-eye -- bunx --bun github:Kinark/the-eye
+```
+
+From a checkout: `claude mcp add the-eye -- bun /path/to/the-eye/src/index.ts`
 
 Or as a plugin, which brings the server and the manual as a skill (`the-eye:the-eye`) together:
 
