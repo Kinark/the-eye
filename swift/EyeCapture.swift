@@ -3,7 +3,7 @@
 // Subcommands (all output is JSON on stdout unless noted):
 //   displays
 //   capture  --rect x,y,w,h [--display ID] [--seconds N] [--fps 120] --out run.csv
-//            [--keyframes-dir DIR --keyframe-ms 100 [--keyframe-max PX]] [--step N]
+//            [--step N]
 //            Streams one CSV row per ScreenCaptureKit frame callback until --seconds elapse or
 //            SIGINT/SIGTERM, then writes run.csv.meta.json and prints it.
 //   snapshot --rect x,y,w,h [--display ID] --out shot.png
@@ -112,94 +112,13 @@ func writeRaw(_ img: CGImage, _ path: String) -> Bool {
     return FileManager.default.createFile(atPath: path, contents: Data(bytesNoCopy: base, count: w * h * 4, deallocator: .none))
 }
 
-/// `raw --in image.png --out file.rgba`: an existing image (a keyframe, a fallback screenshot) as raw sRGB RGBA.
+/// `raw --in image.png --out file.rgba`: an existing image (the fallback screenshot) as raw sRGB RGBA.
 func cmdRaw() {
     guard let src = opt("in"), let out = opt("out") else { fail("raw needs --in image --out file.rgba") }
     guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: src) as CFURL, nil),
           let img = CGImageSourceCreateImageAtIndex(s, 0, nil) else { fail("cannot read \(src)") }
     guard writeRaw(img, out) else { fail("could not write \(out)") }
     print(json(["path": out, "pixels": ["w": img.width, "h": img.height]]))
-    exit(0)
-}
-
-/// `draw --spec file.json`: one picture put together from parts, top-left origin, pixels. The film strip a reply
-/// carries is made here (frames of the recording side by side, the fingers' path drawn in each), with files and
-/// CoreGraphics only: nothing that would disturb a recording in progress.
-///   {"out":"strip.png","w":1568,"h":420,"bg":[r,g,b],"items":[
-///     {"png":"frame.png","src":[x,y,w,h]? or "srcf":[fractions]?,"dst":[x,y,w,h]} · {"rect":[x,y,w,h],"fill":[r,g,b,a?]?,"stroke":[r,g,b]?}
-///     {"line":[[x,y],…],"width":1,"color":[r,g,b,a?]} · {"dot":[x,y],"r":3,"color":[r,g,b]} · {"text":"…","at":[x,y],"size":12,"color":[r,g,b]}]}
-func cmdDraw() {
-    guard let path = opt("spec"), let d = FileManager.default.contents(atPath: path),
-          let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let out = o["out"] as? String,
-          let W = (o["w"] as? NSNumber)?.intValue, let H = (o["h"] as? NSNumber)?.intValue, W > 0, H > 0, W <= 8000, H <= 8000 else {
-        fail("draw needs --spec file.json holding out, w, h and items")
-    }
-    guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
-          let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
-                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { fail("no canvas of \(W)×\(H)") }
-    func nums(_ v: Any?) -> [CGFloat] { (v as? [NSNumber])?.map { CGFloat($0.doubleValue) } ?? [] }
-    func color(_ v: Any?, _ def: [CGFloat]) -> CGColor {
-        let c = nums(v).isEmpty ? def : nums(v)
-        return CGColor(colorSpace: cs, components: [c[0] / 255, c.count > 1 ? c[1] / 255 : 0, c.count > 2 ? c[2] / 255 : 0, c.count > 3 ? c[3] : 1])!
-    }
-    ctx.translateBy(x: 0, y: CGFloat(H)); ctx.scaleBy(x: 1, y: -1) // y grows downwards from here on
-    ctx.setFillColor(color(o["bg"], [18, 18, 18])); ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
-    /// Images and text are stored bottom-up: each is drawn in a patch of the canvas turned the right way round.
-    func upright(at x: CGFloat, _ bottom: CGFloat, _ body: () -> Void) {
-        ctx.saveGState(); ctx.translateBy(x: x, y: bottom); ctx.scaleBy(x: 1, y: -1); body(); ctx.restoreGState()
-    }
-    var missing = 0
-    for it in (o["items"] as? [[String: Any]]) ?? [] {
-        if let png = it["png"] as? String {
-            let dst = nums(it["dst"])
-            guard dst.count == 4, let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: png) as CFURL, nil),
-                  var img = CGImageSourceCreateImageAtIndex(s, 0, nil) else { missing += 1; continue }
-            let src = nums(it["src"])
-            if src.count == 4, let part = img.cropping(to: CGRect(x: src[0], y: src[1], width: src[2], height: src[3])) { img = part }
-            let sf = nums(it["srcf"]) // the same as fractions of the image, for a caller that does not know its size
-            if sf.count == 4, let part = img.cropping(to: CGRect(x: sf[0] * CGFloat(img.width), y: sf[1] * CGFloat(img.height),
-                                                                  width: sf[2] * CGFloat(img.width), height: sf[3] * CGFloat(img.height))) { img = part }
-            ctx.interpolationQuality = .high
-            upright(at: dst[0], dst[1] + dst[3]) { ctx.draw(img, in: CGRect(x: 0, y: 0, width: dst[2], height: dst[3])) }
-        } else if let r = it["rect"] {
-            let q = nums(r)
-            guard q.count == 4 else { continue }
-            let box = CGRect(x: q[0], y: q[1], width: q[2], height: q[3])
-            if it["fill"] != nil { ctx.setFillColor(color(it["fill"], [0, 0, 0])); ctx.fill(box) }
-            if it["stroke"] != nil { ctx.setStrokeColor(color(it["stroke"], [90, 90, 90])); ctx.setLineWidth(1); ctx.stroke(box.insetBy(dx: 0.5, dy: 0.5)) }
-        } else if let l = it["line"] as? [[NSNumber]], l.count > 1 {
-            ctx.setStrokeColor(color(it["color"], [255, 255, 255])); ctx.setLineWidth(CGFloat((it["width"] as? NSNumber)?.doubleValue ?? 1))
-            ctx.setLineJoin(.round); ctx.setLineCap(.round)
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: l[0][0].doubleValue, y: l[0][1].doubleValue))
-            for q in l.dropFirst() where q.count == 2 { ctx.addLine(to: CGPoint(x: q[0].doubleValue, y: q[1].doubleValue)) }
-            ctx.strokePath()
-        } else if let c = it["dot"] {
-            let q = nums(c), r = CGFloat((it["r"] as? NSNumber)?.doubleValue ?? 3)
-            guard q.count == 2 else { continue }
-            ctx.setFillColor(color(it["color"], [255, 60, 60])); ctx.fillEllipse(in: CGRect(x: q[0] - r, y: q[1] - r, width: 2 * r, height: 2 * r))
-        } else if let t = it["text"] as? String {
-            let at = nums(it["at"]), size = CGFloat((it["size"] as? NSNumber)?.doubleValue ?? 12)
-            guard at.count == 2 else { continue }
-            let font = CTFontCreateWithName("Menlo-Bold" as CFString, size, nil)
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: t, attributes: [
-                NSAttributedString.Key(kCTFontAttributeName as String): font,
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color(it["color"], [255, 235, 60])]))
-            // On a dark plate, so it reads over any frame.
-            let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            ctx.setFillColor(CGColor(colorSpace: cs, components: [0, 0, 0, 0.62])!)
-            ctx.fill(CGRect(x: at[0] - 2, y: at[1] - 1, width: w + 4, height: size + 4))
-            upright(at: at[0], at[1] + size) { ctx.textPosition = .zero; CTLineDraw(line, ctx) }
-        }
-    }
-    guard let img = ctx.makeImage() else { fail("could not draw \(out)") }
-    var ok = false
-    if out.hasSuffix(".jpg"), let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, UTType.jpeg.identifier as CFString, 1, nil) {
-        CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.74] as CFDictionary)
-        ok = CGImageDestinationFinalize(dst)
-    } else { ok = writePNG(img, out) }
-    guard ok else { fail("could not write \(out)") }
-    print(json(["path": out, "pixels": ["w": W, "h": H], "missing": missing]))
     exit(0)
 }
 
@@ -263,19 +182,12 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     let rect: CGRect
     let scale: Double
     let step: Int
-    let keyDir: String?
-    let keyEvery: Double
-    /// > 0: keyframes are scaled to fit this many pixels and written off the capture queue (`--keyframe-max`).
-    var keyMax = 0
-    var keyBusy = false
-    let keyQueue = DispatchQueue(label: "eye.keyframes", qos: .utility)
     var buf = ""
     var t0: Double?
     var lastComplete: Double?
-    var lastKey = -Double.infinity
     var prev: [UInt8]?
     var base: [UInt8]?
-    var complete = 0, idle = 0, other = 0, keyframes = 0
+    var complete = 0, idle = 0, other = 0
     var identical = 0 // compositor re-deliveries with unchanged pixels (counted in idle)
     var firstT = 0.0, lastT = 0.0
     var streamError: String?
@@ -309,11 +221,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     var movingSince: Double? = nil
     var lastMoving: Double? = nil
 
-    init(outPath: String, rect: CGRect, scale: Double, step: Int, keyDir: String?, keyEvery: Double) {
+    init(outPath: String, rect: CGRect, scale: Double, step: Int) {
         FileManager.default.createFile(atPath: outPath, contents: nil)
         guard let h = FileHandle(forWritingAtPath: outPath) else { fail("cannot write \(outPath)") }
         out = h; self.outPath = outPath; self.rect = rect; self.scale = scale; self.step = step
-        self.keyDir = keyDir; self.keyEvery = keyEvery
         super.init()
         buf = "t,status,interval_ms,diff,changed_frac,mean_luma,bbox_x0,bbox_y0,bbox_x1,bbox_y1,bbox_w,bbox_h,anch_w,anch_h,anch_cx,mv_x0,mv_y0,mv_x1,mv_y1,mv_cx,mv_cy\n"
     }
@@ -477,37 +388,6 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         curLuma = Double(lumaSum) / n
         if fracNow > 0.0005 { if movingSince == nil { movingSince = rel }; lastMoving = rel }
         else if let lm = lastMoving, rel - lm > 0.15 { movingSince = nil }
-
-        if let keyDir, rel * 1000 - lastKey >= keyEvery {
-            lastKey = rel * 1000
-            let name = String(format: "%@/frame_%08.1fms.png", keyDir, rel * 1000)
-            if keyMax > 0 {
-                // Off the capture queue: encoding a PNG here would hold back the very frames being counted.
-                // One at a time; a keyframe that comes while the last is still being written is skipped.
-                if !keyBusy {
-                    keyBusy = true; keyframes += 1
-                    let cap = keyMax
-                    keyQueue.async { [weak self] in
-                        CVPixelBufferLockBaseAddress(pb, .readOnly)
-                        let img = self?.cgImage(pb)
-                        CVPixelBufferUnlockBaseAddress(pb, .readOnly)
-                        if let img {
-                            let k = min(1, Double(cap) / Double(max(img.width, img.height)))
-                            let w = max(1, Int(Double(img.width) * k)), h = max(1, Int(Double(img.height) * k))
-                            if k < 1, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-                                ctx.interpolationQuality = .medium
-                                ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
-                                if let small = ctx.makeImage() { _ = writePNG(small, name) }
-                            } else { _ = writePNG(img, name) }
-                        }
-                        self?.q.async { self?.keyBusy = false }
-                    }
-                }
-            } else if let img = cgImage(pb) {
-                if writePNG(img, name) { keyframes += 1 }
-            }
-        }
     }
 
     /// Snapshot of what is visible right now; written to <out>.live.json ~20×/s. Runs on `q`.
@@ -993,11 +873,7 @@ func cmdCapture() async {
     // Keep the per-frame analysis ~≤150k samples so it never becomes the bottleneck.
     let px = rect.width * scale * rect.height * scale
     let step = opt("step").flatMap(Int.init) ?? max(1, Int(ceil(sqrt(px / 150_000))))
-    let keyDir = opt("keyframes-dir")
-    if let keyDir { try? FileManager.default.createDirectory(atPath: keyDir, withIntermediateDirectories: true) }
-    let rec = Recorder(outPath: outPath, rect: rect, scale: scale, step: step, keyDir: keyDir,
-                       keyEvery: opt("keyframe-ms").flatMap(Double.init) ?? 100)
-    rec.keyMax = opt("keyframe-max").flatMap(Int.init) ?? 0
+    let rec = Recorder(outPath: outPath, rect: rect, scale: scale, step: step)
     rec.anchorX = opt("anchor-x").flatMap(Double.init) ?? Double(CGDisplayBounds(d.displayID).width) / 2
     rec.anchorRowPt = opt("anchor-row").flatMap(Double.init) ?? 4
 
@@ -1066,7 +942,7 @@ func cmdCapture() async {
                 "started_at": ISO8601DateFormatter().string(from: wallStart),
                 "wall_seconds": Date().timeIntervalSince(wallStart),
                 "frames_complete": rec.complete, "frames_idle": rec.idle, "frames_identical": rec.identical, "frames_other": rec.other,
-                "span_seconds": rec.lastT - rec.firstT, "keyframes": rec.keyframes, "keyframes_dir": keyDir ?? NSNull(),
+                "span_seconds": rec.lastT - rec.firstT,
                 "t0_mach": rec.t0 ?? 0, "t0_wall": rec.t0Wall, "cursor_csv": cursor?.path ?? NSNull(),
                 "stream_error": rec.streamError ?? NSNull(),
                 "stream_dead": rec.streamDead, "stream_restarts": rec.restarts, "blind": rec.blindSpans,
@@ -4221,7 +4097,6 @@ case "input": cmdInput()
 case "displays": Task { await cmdDisplays() }
 case "snapshot": Task { await cmdSnapshot() }
 case "raw": cmdRaw()
-case "draw": cmdDraw()
 case "capture": Task { await cmdCapture() }
 case "lock": cmdLock()
 case "perms": cmdPerms()

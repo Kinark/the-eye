@@ -1,0 +1,13 @@
+{
+  "description": "the-eye: the screen is read through its tools. No pictures, no run files by hand.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|mcp__.*ctx_(execute|batch|index)",
+        "hooks": [
+          { "type": "command", "command": "command -v bun >/dev/null && exec bun \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts\"", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}

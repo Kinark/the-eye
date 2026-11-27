@@ -16,7 +16,7 @@ import { explain } from "./explain.ts";
 import { findText, menuText, openText, runIndex } from "./menu.ts";
 import { formatSeen, notice, type Seen } from "./notice.ts";
 import { endUnder, startUnder, stopUnder, type Under } from "./under.ts";
-import { still, type Img } from "./still.ts";
+import { readShapes, shapesText, still, type Img } from "./still.ts";
 import { WING_WORDS, parseWing, wingMs } from "./wing.ts";
 import { CHAPTERS, chapter, chapterFor, overview, pointer } from "./guide.ts";
 import {
@@ -86,6 +86,22 @@ const analysisOpts = {
   refresh_hz: z.number().optional().describe("Target refresh rate (default: the display's)."),
 };
 
+/** A run as replies name it: its folder's name, never its path. */
+const runName = (dir: string) => basename(dir);
+/**
+ * The folder of the run a caller names: the name a reply gave, a label ("the newest run so labelled"), "last", or a
+ * path (the tests and the-eye's own development).
+ */
+function findRun(ref: string): string | undefined {
+  if (ref === "last") { const c = lastCsv(); return c && dirname(c); }
+  if (ref.includes("/")) return existsSync(ref) ? (ref.endsWith(".csv") ? dirname(ref) : ref) : undefined;
+  try {
+    // A probe's own folder (<label>_probe) is not a run to report on unless it is asked for by name.
+    const all = readdirSync(RUNS).sort().reverse().filter((d) => ref.endsWith("_probe") || !d.endsWith("_probe"));
+    const hit = all.find((d) => d === ref) ?? all.find((d) => d.endsWith(`_${ref}`)) ?? all.find((d) => d.includes(ref));
+    return hit && join(RUNS, hit);
+  } catch { return undefined; }
+}
 function runDir(label?: string) {
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const safe = (label ?? "run").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 60);
@@ -138,7 +154,7 @@ type ProfileOpts = { process: string; template?: string; hitches?: boolean; keep
 type Trace = { child: ChildProcess; path: string; ready: Promise<string>; done: Promise<string>; keep: boolean; log: string[] };
 
 function startCapture(p: {
-  rect: Rect; display?: number; seconds: number; label?: string; fps?: number; keyframe_ms?: number; keyframe_max?: number;
+  rect: Rect; display?: number; seconds: number; label?: string; fps?: number;
   profile?: ProfileOpts; cursor?: boolean; ax_hz?: number; only_pid?: number;
 }): Capture {
   ensureBinary();
@@ -147,8 +163,6 @@ function startCapture(p: {
   const args = ["capture", "--rect", rectArg(p.rect), "--seconds", String(p.seconds), "--out", csv];
   if (p.display !== undefined) args.push("--display", String(p.display));
   if (p.fps) args.push("--fps", String(p.fps));
-  if (p.keyframe_ms) args.push("--keyframes-dir", join(dir, "keyframes"), "--keyframe-ms", String(p.keyframe_ms));
-  if (p.keyframe_ms && p.keyframe_max) args.push("--keyframe-max", String(p.keyframe_max));
   if (p.cursor === false) args.push("--cursor", "off");
   if (p.only_pid) args.push("--only-pid", String(p.only_pid));
   args.push("--ax-hz", String(p.ax_hz ?? 0));
@@ -243,7 +257,7 @@ function touchesText(dir: string): string[] {
   if (!ts.length) return [];
   const L = [`YOUR FINGERS (two-finger touches on the trackpad while this was watched): ${ts.length}`];
   ts.forEach((t, i) => L.push(`  touch ${i + 1}: at ${t.t0.toFixed(2)}s at (${t.x.toFixed(0)},${t.y.toFixed(0)}) · ${touchLine(t.pts)}${t.flung ? " · left with a flick" : ""}`));
-  L.push(`  play one back as it was made: wing 'fingers like:"${dir}" <n>' (or like:"last"; without n, the longest)`);
+  L.push(`  play one back as it was made: wing 'fingers like:"${runName(dir)}" <n>' (or like:"last"; without n, the longest)`);
   return L;
 }
 /** The touches the hand made in a session (hand.jsonl: [recording seconds, x, y, touch]), and a person's beside them. */
@@ -271,10 +285,15 @@ function touchFor(like: string, n?: number): { trace: number[][]; what: string }
     if (!hit) return `no recorded touch: watch the user first (eye_drive {hands:false, seconds:N}) while they move two fingers on the trackpad`;
     dir = hit;
   }
+  if (like !== "last" && !dir.endsWith(".jsonl")) {
+    const found = findRun(like);
+    if (!found) return `no run named ${like}`;
+    dir = found;
+  }
   const ts = loadTouches(dir.endsWith(".jsonl") ? dir : join(dir, "fingers.jsonl"));
-  if (!ts.length) return `no two-finger touch was recorded in ${dir}`;
+  if (!ts.length) return `no two-finger touch was recorded in ${runName(dir)}`;
   const t = n !== undefined ? ts[n - 1] : [...ts].sort((a, b) => b.ms - a.ms)[0];
-  if (!t) return `${dir} holds ${ts.length} touch${ts.length === 1 ? "" : "es"}; there is no touch ${n}`;
+  if (!t) return `${runName(dir)} holds ${ts.length} touch${ts.length === 1 ? "" : "es"}; there is no touch ${n}`;
   return { trace: t.pts, what: `${(t.ms / 1000).toFixed(2)}s, ${t.path.toFixed(0)}pt` };
 }
 function startEvents(c: Capture, pid: number, seconds: number) {
@@ -640,10 +659,11 @@ async function axTree(o: { rect?: Rect; display?: number; x?: number; y?: number
  * `at` is where the image sits on screen, in global points. "" when there is nothing to say or it cannot be read:
  * this is a reflex, it never fails the call it rides on.
  */
-async function atRest(o: { image: string; raw?: string; tree: string; at: Rect }): Promise<string> {
+async function atRest(o: { image: string; raw?: string; tree?: string; at: Rect; shapes?: boolean }): Promise<string> {
   let raw = o.raw;
   try {
-    if (!existsSync(o.tree)) return "";
+    const tree = o.tree && existsSync(o.tree) ? o.tree : undefined;
+    if (!tree && !o.shapes) return "";
     if (!raw || !existsSync(raw)) {
       raw = `${o.image}.rgba`;
       if ((await run(BIN, ["raw", "--in", o.image, "--out", raw], 4000)).code !== 0) return "";
@@ -653,7 +673,7 @@ async function atRest(o: { image: string; raw?: string; tree: string; at: Rect }
     const scale = [2, 1, 3].find((k) => Math.round(o.at.w * k) * Math.round(o.at.h * k) * 4 === data.length);
     if (!scale) return "";
     const img: Img = { w: Math.round(o.at.w * scale), h: Math.round(o.at.h * scale), data, scale, x: o.at.x, y: o.at.y };
-    return still(img, JSON.parse(readFileSync(o.tree, "utf8")).windows ?? []).text;
+    return [tree ? still(img, JSON.parse(readFileSync(tree, "utf8")).windows ?? []).text : "", o.shapes ? shapesText(readShapes(img)) : ""].filter(Boolean).join("\n\n");
   } catch { return ""; } finally { if (raw) rmSync(raw, { force: true }); }
 }
 function capLines(s: string, n: number, more: string) {
@@ -719,7 +739,7 @@ function blind(live: any): string {
 const running = (j: Job) => j.state !== "done";
 
 type RecordParams = {
-  rect: Rect; label?: string; display?: number; fps?: number; keyframe_ms?: number; keyframe_max?: number; profile?: ProfileOpts;
+  rect: Rect; label?: string; display?: number; fps?: number; profile?: ProfileOpts;
   ax?: boolean; ax_hz?: number; tree?: "none" | "basic" | "full"; process?: string; cursor?: boolean;
   command?: string; cwd?: string; lock_input?: boolean; pre_ms?: number; post_ms?: number; timeout_s?: number;
   seconds?: number; max_seconds?: number; background?: boolean;
@@ -737,7 +757,7 @@ function startJob(p: RecordParams): Job {
   const hasCmd = !!p.command;
   const limit = hasCmd ? (p.timeout_s ?? 300) : (p.seconds ?? p.max_seconds ?? 300);
   const ax = p.cursor !== false && (p.ax ?? !p.profile);
-  const capOpts = { rect: p.rect, display: p.display, label: p.label, keyframe_ms: p.keyframe_ms, keyframe_max: p.keyframe_max, fps: p.fps,
+  const capOpts = { rect: p.rect, display: p.display, label: p.label, fps: p.fps,
     seconds: hasCmd ? limit + 30 : limit, cursor: p.cursor, ax_hz: ax ? (p.ax_hz ?? 10) : 0, only_pid: p.only_pid };
   let c = startCapture({ ...capOpts, profile: p.profile });
   let stopNow!: () => void;
@@ -838,7 +858,7 @@ function startJob(p: RecordParams): Job {
       ax ? "NOTE: recorded with accessibility inspection ON (ax) — on SwiftUI apps fps can read lower than without it. Use ax:false for final numbers." : "",
       hv,
       c.profileNote ?? "",
-      `run: ${c.dir}\ncsv: ${c.csv}${job.treeFile && existsSync(job.treeFile) ? `\nAX tree at start: ${job.treeFile.replace(/json$/, "txt")}` : ""}${ax ? `\nhover log: ${join(c.dir, "hover.jsonl")}` : ""}`,
+      `run: ${runName(c.dir)}`,
     ].filter(Boolean).join("\n\n");
     job.state = "done";
     return job.final;
@@ -869,7 +889,7 @@ function activeJob(id?: string): Job | undefined {
 // What an agent gets on connect is the outline (skills/the-eye/SKILL.md); the chapters come when asked for (guide.ts).
 const INSTRUCTIONS = overview();
 
-const server = new McpServer({ name: "the-eye", version: "0.3.0" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "the-eye", version: "0.4.0" }, { instructions: INSTRUCTIONS });
 
 server.registerTool("eye_status", {
   title: "Displays, the open session right now, who is driving",
@@ -885,7 +905,6 @@ server.registerTool("eye_status", {
   const d = await run(BIN, ["displays"], 8000);
   const L = [
     d.code === 0 ? d.stdout.trim() : `displays: ${(d.stdout + d.stderr).trim()}`,
-    `runs dir: ${RUNS}`,
     driverStatus(),
     ...watchedStatus(),
     ...freshEvents(),
@@ -900,7 +919,7 @@ server.registerTool("eye_status", {
   if (!s) L.push(driveEnded ? "no session is open (the last one ended by itself: the next eye_drive call hands over its report)" : "no session is open");
   else {
     const job = s.job, cap = job.capture, live = readLive(cap);
-    L.push(`session: ${s.what} · ${s.hands ? "a hand on the mouse" : "watching only"}${s.lock || job.lock ? " · the user's input is held" : ""} · ${job.state} · ${((now - job.started) / 1000).toFixed(1)}s · ${cap.dir}`);
+    L.push(`session: ${s.what} · ${s.hands ? "a hand on the mouse" : "watching only"}${s.lock || job.lock ? " · the user's input is held" : ""} · ${job.state} · ${((now - job.started) / 1000).toFixed(1)}s · run ${runName(cap.dir)}`);
     if (job.state === "done") L.push("its recording has ended: eye_drive {end:true} returns the report");
     else {
       L.push(describeLive(live));
@@ -960,35 +979,35 @@ server.registerTool("eye_inspect", {
     const t = await axTree({ rect: p.rect, display: p.display, x: p.rect ? undefined : p.x, y: p.rect ? undefined : p.y,
       process: p.process, mode, depth: p.depth, max_nodes: p.max_nodes, out: file });
     if (t.ok) writeFileSync(join(dir, "ax_tree.txt"), t.text);
-    out.push(`element tree (${mode}, ${t.nodes} nodes; global points):\n${t.text}${t.ok ? `\nfull JSON: ${file}` : ""}`);
+    out.push(`element tree (${mode}, ${t.nodes} nodes; global points):\n${t.text}`);
   }
   return withNotes(text(out.join("\n\n")));
 });
 
 server.registerTool("eye_snapshot", {
-  title: "Image of a region (live or recorded)",
-  description: "One still look, read for you: the picture itself is never handed over (it is read and deleted), only what it says. {rect}: that screen region as it is now. {app}: \"Just a sec…\" — holds the user's input with a small pill (no countdown), brings the app's window to the very front even if it is covered or minimized, looks at it and takes its element tree, then puts the screen back exactly as it was (z-order, focus, frame); the user is held for well under a second. The reply is \"## at rest\": what the frame says by itself (text sizes, contrast, alignment, gaps, corner shapes), with the element tree.",
+  title: "One still look, in words",
+  description: "One still look, in words and numbers. {rect}: that screen region as it is now. {app}: \"Just a sec…\" — holds the user's input with a small pill (no countdown), brings the app's window to the very front even if it is covered or minimized, looks at it and takes its element tree, then puts the screen back exactly as it was (z-order, focus, frame); the user is held for well under a second. The reply is \"## at rest\": what the frame says by itself (text sizes, contrast, alignment, gaps, corner shapes), with the element tree; shapes:true adds every flat area with its bounds and colour.",
   inputSchema: {
     app: z.union([z.string(), z.number()]).optional().describe("Bring this app's window forward for the look and put it back (name of any build, or pid)."),
     window: z.string().optional().describe("app: which window (title substring). Default its main/focused window, else the largest."),
-    look: z.array(z.enum(["image", "tree", "element"])).optional().describe("app: what to take while it is in front (default [image, tree]; image = the frame, read and deleted). element = everything about the element at x,y."),
+    look: z.array(z.enum(["frame", "tree", "element", "image"])).optional().describe("app: what to take while it is in front (default [frame, tree]; frame = the reading at rest). element = everything about the element at x,y."),
     x: z.number().optional(), y: z.number().optional().describe("app, element: the point (global). Default the window's centre."),
     tree: z.enum(["basic", "full"]).optional().describe("app: tree mode (default basic)."),
     settle_ms: z.number().min(0).max(2000).optional().describe("app: wait after raising before looking, so it has drawn (default 80)."),
     duplicates: z.enum(["ask", "quit_others", "relaunch", "allow"]).optional().describe(duplicatesSchemaDescription),
     rect: rectSchema.optional(), display: z.number().int().optional(),
+    shapes: z.boolean().optional().describe("Also every flat area of the frame (a bar, a pill, a panel, a gap) with its bounds in points and its colour: how wide, how tall, where it starts."),
     measure: z.boolean().optional().describe("Live: also read the frame at rest (text sizes, contrast, near-miss alignment, uneven gaps, overlaps, cut-off, corner shapes) from its pixels and the element tree there. Default true, except while a recording runs (reading the tree costs the app some frames)."),
   },
 }, driving((p: any) => (p.app !== undefined ? "eye_snapshot app" : null), fail, async (p): Promise<any> => {
   if (p.app !== undefined) return glance(p);
-  if (p.csv) return fail("the frames a recording saw are not handed out: eye_report {} is the run as a menu (open, find)");
   if (!p.rect) return fail("pass rect (the screen as it is) or app (bring its window forward and look)");
   ensureBinary();
   const rect = p.rect;
   const out = join(runDir("snapshot"), "snapshot.png");
   const measure = p.measure ?? !activeJob();
   const args = ["snapshot", "--rect", rectArg(rect), "--out", out];
-  if (measure) args.push("--raw", `${out}.rgba`);
+  if (measure || p.shapes) args.push("--raw", `${out}.rgba`);
   if (p.display !== undefined) args.push("--display", String(p.display));
   // While a recording runs the helper is not asked: a second ScreenCaptureKit client interrupts the recording's
   // stream for some tens of milliseconds, and the recording would have to report itself blind.
@@ -1011,11 +1030,14 @@ server.registerTool("eye_snapshot", {
     const tree = join(dirname(out), "ax_tree.json");
     const t = await axTree({ rect, display: p.display, mode: "basic", out: tree });
     // The tree op answers with the rect in global points: that is where the image sits.
-    const seen = t.ok && t.rect ? await atRest({ image: out, raw: `${out}.rgba`, tree, at: { x: t.rect[0], y: t.rect[1], w: rect.w, h: rect.h } }) : "";
+    const seen = t.ok && t.rect ? await atRest({ image: out, raw: `${out}.rgba`, tree, at: { x: t.rect[0], y: t.rect[1], w: rect.w, h: rect.h }, shapes: p.shapes }) : "";
     if (seen) content.push({ type: "text", text: seen });
-    rmSync(`${out}.rgba`, { force: true });
+  } else if (p.shapes) {
+    // No tree was asked of the app: where the frame sits on the main display is the rect itself.
+    const seen = await atRest({ image: out, raw: `${out}.rgba`, at: rect, shapes: true });
+    content.push({ type: "text", text: seen || "(the frame could not be read)" });
   } else content.push({ type: "text", text: p.measure === false ? "(not read: measure:false)" : "(not read: a recording is running and the tree would cost it frames; measure:true reads it anyway)" });
-  rmSync(out, { force: true });
+  for (const f of [out, `${out}.rgba`]) rmSync(f, { force: true });
   return { content };
 }));
 
@@ -1488,7 +1510,7 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
       ? `SESSION ENDED (${why}): ${d.calls} call${d.calls === 1 ? "" : "s"}, ${secs}s · hand at rest at (${Number(r.x ?? 0).toFixed(0)},${Number(r.y ?? 0).toFixed(0)})${back ? ` · ${back}` : ""}${freed ? " · input is the user's again" : ""}`
       : `SESSION ENDED (${why}), ${secs}s watched${back ? ` · ${back}` : ""}.`,
     d.hands ? `WHAT IT LOOKED LIKE (whole session, recording clock):\n${looked}` : `WHAT IT LOOKED LIKE — ${d.what}:\n${[...final.split("\n").filter((l) => /^(STOPPED|command exit|.*could not analyze)/.test(l)), runMenu(cap.dir, d.job.opts)].join("\n")}`,
-    `run: ${cap.dir} (eye_report {csv:"<this folder>"} opens its menu later)`,
+    `run: ${runName(cap.dir)} (eye_report {run:"${runName(cap.dir)}"} opens its menu later)`,
     quitLine,
   ].filter(Boolean).join("\n");
 }
@@ -1648,18 +1670,18 @@ async function openDrive(p: any, out: string[]): Promise<string> {
     await sleep(150);
   }
   if (!watchOnly) {
-    out.push(`session open on ${what}${lock ? ` · the user's input is held (${lock.id})` : " · the user's input is held by a lock already running"} · recording ${job.id} → ${job.capture.dir}`);
+    out.push(`session open on ${what}${lock ? ` · the user's input is held (${lock.id})` : " · the user's input is held by a lock already running"} · recording ${job.id} → run ${runName(job.capture.dir)}`);
     if (!p.end) p.look ??= true;
     if (web) out.push("a website: aim with on:\"selector or name\" (steps) or el:\"…\" (wing) — found in the page, waited for until visible, enabled, uncovered and at rest; type / key / goto / reload go straight into the page; wait_until {js} checks the page itself; every reply says what the page logged, threw or failed to load");
   } else if (block) {
     out.push(job.startNote ?? "", ...(await observedConflicts(job, rect)));
   } else {
     out.push(
-      `watching ${what} · no hand: ${ownDriver ? "the user's input is held for your own driver" : "input stays the user's"} · recording ${job.id} → ${job.capture.dir}`,
+      `watching ${what} · no hand: ${ownDriver ? "the user's input is held for your own driver" : "input stays the user's"} · recording ${job.id} → run ${runName(job.capture.dir)}`,
       job.startNote ?? "",
       job.ax ? "accessibility inspection ON (hover + tree): fps can read lower on SwiftUI apps." : "",
       describeLive(readLive(job.capture)),
-      job.tree ? `observed windows (AX tree, global points):\n${capLines(job.tree, 120, `full tree: ${join(job.capture.dir, "ax_tree_start.txt")}`)}` : "",
+      job.tree ? `observed windows (AX tree, global points):\n${capLines(job.tree, 120, "the rest: eye_inspect {rect, tree:\"full\"}")}` : "",
       ...(await observedConflicts(job, rect)),
       `next: let it be driven, then eye_drive {end:true} for the report (it ends by itself after ${p.max_seconds ?? 300}s). Meanwhile eye_status shows what it sees now, and \`${LIVE_CMD}\` prints a line each time the screen starts or stops moving.`,
     );
@@ -1956,7 +1978,7 @@ async function glance(p: any): Promise<any> {
   if (!inst.ok) return fail(inst.error);
   let target: { pid: number; name: string };
   try { target = await resolvePid(inst.pid ?? p.app); } catch (e: any) { return fail(e.message); }
-  const look = new Set<string>(p.look ?? ["image", "tree"]);
+  const look = new Set<string>((p.look ?? ["frame", "tree"]).map((x: string) => (x === "image" ? "frame" : x)));
   const t0 = Date.now();
   const cover = await coveringLock(3000);
   const own = cover ? undefined : await holdLock(() => startLock(8, "tagged", "quick"));
@@ -1982,12 +2004,12 @@ async function glance(p: any): Promise<any> {
     // Everything below only reads: run the image and the AX work side by side to keep the hold short.
     const tasks: Promise<void>[] = [];
     const gdir = runDir("glance");
-    if (look.has("image")) tasks.push((async () => {
+    if (look.has("frame")) tasks.push((async () => {
       const rect = p.rect ?? { x: fx - ox, y: fy - oy, w: fw, h: fh };
       const file = join(gdir, "glance.png");
       let r = await run(BIN, ["snapshot", "--rect", rectArg(rect), "--out", file, "--raw", `${file}.rgba`, "--display", String(raised.display ?? "")].filter(Boolean), 6000);
       if (r.code !== 0) r = await run("/usr/sbin/screencapture", ["-x", "-R", `${rect.x + ox},${rect.y + oy},${rect.w},${rect.h}`, file], 8000);
-      if (r.code !== 0 || !existsSync(file)) { out.push(`image failed: ${(r.stderr || r.stdout).trim().slice(-300)}`); return; }
+      if (r.code !== 0 || !existsSync(file)) { out.push(`the frame could not be taken: ${(r.stderr || r.stdout).trim().slice(-300)}`); return; }
       rest.image = file; rest.at = { x: rect.x + ox, y: rect.y + oy, w: rect.w, h: rect.h };
     })());
     if (look.has("tree")) tasks.push((async () => {
@@ -2008,8 +2030,8 @@ async function glance(p: any): Promise<any> {
   }
   const held = Date.now() - tLocked;
   if (own) await stopLock(own); // the pill's exit animation runs with input already free
-  if (rest.image && rest.tree && rest.at && p.measure !== false) {
-    const seen = await atRest({ image: rest.image, raw: `${rest.image}.rgba`, tree: rest.tree, at: rest.at });
+  if (rest.image && rest.at && (p.shapes || (rest.tree && p.measure !== false))) {
+    const seen = await atRest({ image: rest.image, raw: `${rest.image}.rgba`, tree: p.measure !== false ? rest.tree : undefined, at: rest.at, shapes: p.shapes });
     if (seen) out.push(seen);
   }
   if (rest.image) for (const f of [rest.image, `${rest.image}.rgba`]) rmSync(f, { force: true });
@@ -2021,14 +2043,15 @@ async function glance(p: any): Promise<any> {
 
 server.registerTool("eye_report", {
   title: "Analyze recordings",
-  description: "A run as a MENU (default: the open session's run, else the most recent one; a run folder works as csv). {} = the headline and one line per section (N noticed, R facts, M motions, S main-thread stalls, F functions blamed, C CPU & energy, A what the hand did, E what the app told accessibility, U elements on screen, L layers that moved, X more readings). open:\"S\" lists a section, open:\"S1\" opens one thing with everything around it (the press before, the stall under it, the functions blamed, the layers that moved then with their tree, the element there). find:\"…\" searches all of it in plain words and ranks by what they ask: \"most cpu\", \"worst freeze\", \"stutter\", \"what blocked\", \"Save button\", \"after 2s\", \"between 1 and 2s\". Deeper tables: view summary · timeline · explain · hover · compare (runs) · probe (file).",
+  description: "A run as a MENU (default: the open session's run, else the most recent one; run:\"<name>\" for another). {} = the headline and one line per section (N noticed, R facts, M motions, S main-thread stalls, F functions blamed, C CPU & energy, A what the hand did, E what the app told accessibility, U elements on screen, L layers that moved, X more readings). open:\"S\" lists a section, open:\"S1\" opens one thing with everything around it (the press before, the stall under it, the functions blamed, the layers that moved then with their tree, the element there). find:\"…\" searches all of it in plain words and ranks by what they ask: \"most cpu\", \"worst freeze\", \"stutter\", \"what blocked\", \"Save button\", \"after 2s\", \"between 1 and 2s\". Deeper tables: view summary · timeline · explain · hover · compare (runs) · probe (file).",
   inputSchema: {
     open: z.string().optional().describe("A section letter (\"S\") or an id from the menu (\"S1\")."),
     find: z.string().optional().describe("Plain words: a name on screen, a kind (freeze, stutter, cpu, function, element, event, tap, motion, layer), most/worst/first/last, after/before/at/between <n>s."),
     view: z.enum(["menu", "summary", "timeline", "explain", "hover", "compare", "probe"]).optional(),
-    csv: z.string().optional().describe("frames.csv of a run, or its folder. Default: the most recent recording."),
-    runs: z.array(z.object({ csv: z.string(), label: z.string() })).optional().describe("compare: first is the baseline."),
-    file: z.string().optional().describe("probe: probe.ndjson."),
+    run: z.string().optional().describe("A run by the name its session ended on, or by its label (the newest so labelled). Default: the open session's, else the most recent."),
+    csv: z.string().optional(),
+    runs: z.array(z.union([z.string(), z.object({ run: z.string().optional(), csv: z.string().optional(), label: z.string().optional() })])).optional().describe("compare: run names or labels, the first is the baseline."),
+    file: z.string().optional(),
     label: z.string().optional(), from_s: z.number().optional(), to_s: z.number().optional(),
     max_segments: z.number().int().optional().describe("summary: segments to list."),
     bin_ms: z.number().positive().optional().describe("timeline: bin size (default 50)."),
@@ -2036,25 +2059,37 @@ server.registerTool("eye_report", {
     gap_frames: z.number().optional().describe("explain: minimum gap in refreshes (default 3)."),
     app_binary: z.string().optional().describe("explain: the app's binary name in stacks (default guessed)."),
     match: z.array(z.string()).optional(), layer_id: z.number().int().optional(), max_rows: z.number().int().optional(),
-    split_ms: z.number().optional(), capture_csv: z.string().optional().describe("probe: align times to this capture."),
+    split_ms: z.number().optional(), capture_csv: z.string().optional(),
     ...analysisOpts,
   },
 }, async (p) => {
-  const view = p.view ?? (p.runs ? "compare" : p.file ? "probe" : "menu");
+  const view = p.view ?? (p.runs ? "compare" : p.file || p.layer_id !== undefined ? "probe" : "menu");
   try {
-    switch (view) {
-      case "compare":
-        if (!p.runs?.length) return fail("compare needs runs");
-        return text(compare(p.runs.map(({ csv, label }) => { const { rows, meta } = loadRun(csv.endsWith(".csv") ? csv : join(csv, "frames.csv")); return { label, a: analyze(rows, meta, p) }; })));
-      case "probe":
-        if (!p.file) return fail("probe needs file (probe.ndjson)");
-        return text(analyzeProbe(p.file, p));
+    if (view === "compare") {
+      if (!p.runs?.length) return fail("compare needs runs");
+      return text(compare(p.runs.map((r) => {
+        const ref = typeof r === "string" ? r : r.run ?? r.csv ?? "", dir = findRun(ref);
+        if (!dir) throw new Error(`no run named ${ref || "(nothing)"}`);
+        const { rows, meta } = loadRun(join(dir, "frames.csv"));
+        return { label: (typeof r === "string" ? undefined : r.label) ?? ref, a: analyze(rows, meta, p) };
+      })));
     }
-    p.csv ??= drive?.job.capture.csv ?? lastCsv();
-    if (!p.csv) return fail(`${view} needs csv (no recording found in ${RUNS})`);
-    if (!p.csv.endsWith(".csv")) p.csv = join(p.csv, "frames.csv"); // a run folder is as good as its csv
+    const ref = p.run ?? p.csv;
+    const dir = ref ? findRun(ref) : drive?.job.capture.dir ?? (lastCsv() && dirname(lastCsv()!));
+    if (!dir) return fail(ref ? `no run named ${ref}` : "nothing has been recorded yet");
+    p.csv = join(dir, "frames.csv");
+    if (view === "probe") {
+      let file = p.file ?? join(dir, "probe.ndjson");
+      if (!existsSync(file)) {
+        // A run recorded before the link was made: the probe's folder is the next one of the same label.
+        const own = `${runName(dir).replace(/^[^_]*_/, "")}_probe`;
+        try { const next = readdirSync(RUNS).sort().find((d) => d > runName(dir) && d.endsWith(`_${own}`)); if (next) file = join(RUNS, next, "probe.ndjson"); } catch { /* none */ }
+      }
+      if (!existsSync(file)) return fail(`no probe was inside the app in run ${runName(dir)} (it goes into Debug builds by itself: guide:"measure")`);
+      return text(analyzeProbe(file, { ...p, capture_csv: p.capture_csv ?? (existsSync(p.csv) ? p.csv : undefined) }));
+    }
     if (view === "menu") {
-      const dir = dirname(p.csv), live = drive?.job.capture.dir === dir && running(drive.job);
+      const live = drive?.job.capture.dir === dir && running(drive.job);
       const ix = runIndex(dir, { ...p, live });
       const head = live ? "(the session is still open: this is the run so far, ids can move as it grows)\n" : "";
       if (p.open) return text(head + openText(ix, p.open, { top: p.top }));
@@ -2065,7 +2100,7 @@ server.registerTool("eye_report", {
       case "timeline": return text(timeline(loadRun(p.csv).rows, p.bin_ms ?? 50, p.from_s, p.to_s));
       case "explain": return text(explain(p.csv, p));
       case "hover": return text(hoverTimeline(p.csv, p.top ?? 200, p.from_s, p.to_s) || "no hover log for this run (recorded with ax off?)");
-      default: return text(report(p.csv, p.label ?? p.csv, p, p.max_segments));
+      default: return text(report(p.csv, p.label ?? runName(dir), p, p.max_segments));
     }
   } catch (e: any) { return fail(e.stack ?? e.message); }
 });

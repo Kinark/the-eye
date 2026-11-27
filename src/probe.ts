@@ -388,7 +388,7 @@ export function analyzeProbe(file: string, o: Opts = {}): string {
   if (!head) throw new Error("not a probe recording (no header)");
   let t0 = head.t, align = "probe start";
   if (o.capture_csv) {
-    try { const m = JSON.parse(readFileSync(o.capture_csv + ".meta.json", "utf8")); if (m.t0_mach) { t0 = m.t0_mach; align = "capture t0 (same clock as frames.csv t)"; } } catch { /* keep */ }
+    try { const m = JSON.parse(readFileSync(o.capture_csv + ".meta.json", "utf8")); if (m.t0_mach) { t0 = m.t0_mach; align = "capture t0 (same clock as the frames)"; } } catch { /* keep */ }
   }
   const from = o.from_s !== undefined ? t0 + o.from_s : -Infinity, to = o.to_s !== undefined ? t0 + o.to_s : Infinity;
   const tk = ticks.filter((x) => x.t >= from && x.t <= to);
@@ -521,7 +521,6 @@ export function analyzeProbe(file: string, o: Opts = {}): string {
     }),
     stats.length > top ? `… ${stats.length - top} more (raise top, or filter with match)` : "",
     ...declaredSection(),
-    `file: ${file}`,
   ];
   return out.filter((x) => x !== "").join("\n");
 }

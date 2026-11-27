@@ -85,5 +85,5 @@ the report ends with YOUR FINGERS: each two-finger touch they made (when, how lo
 turned back, whether it left with a flick).
 
 `fingers like:"last" [n]` in a later wing plays touch n back exactly as they made it, on its own clock ("last" or a
-run folder; default the longest touch). One that left at speed is thrown again: the fingers lift and the thing
+run's name; default the longest touch). One that left at speed is thrown again: the fingers lift and the thing
 coasts. One that came to a stop leaves the fingers down.

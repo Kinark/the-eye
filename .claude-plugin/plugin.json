@@ -1,6 +1,6 @@
 {
   "name": "the-eye",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Eyes and hands on a macOS screen: drive an app or a website, see what a viewer would have noticed (fps, freezes, the spring behind a motion) and why.",
   "author": { "name": "Igor Marcossi" },
   "mcpServers": {

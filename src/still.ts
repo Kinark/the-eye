@@ -382,6 +382,52 @@ const SMALL_PT = 10.5; // below the smallest text style macOS itself uses for re
 const lowContrast = (t: TextRead) => t.contrast < (t.size_pt >= 18 ? 3 : 4.5);
 
 /** Everything one still frame says, as findings and as the few lines a reply carries. */
+export type Shape = { x: number; y: number; w: number; h: number; color: RGB; fill: number };
+
+/**
+ * The flat areas of a frame, largest first: neighbouring pixels belong together while each step between them stays
+ * within `tol` per channel, so a gradient is one area and an edge (even an antialiased one) ends it. Bounds in global
+ * points; `fill` is the share of its bounding box the area covers (a rounded bar ≈ 0.97, a ring far less). This is
+ * what answers "how wide is the bar" where no accessibility element and no layer carries the shape.
+ */
+export function readShapes(img: Img, o: { tol?: number; min_pt?: number; max?: number } = {}): Shape[] {
+  const { w, h, data, scale } = img, n = w * h, tol = o.tol ?? 6;
+  if (!n || data.length < n * 4) return [];
+  const up = new Int32Array(n);
+  for (let i = 0; i < n; i++) up[i] = i;
+  const root = (i: number) => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
+  const like = (a: number, b: number) => Math.abs(data[a * 4] - data[b * 4]) <= tol && Math.abs(data[a * 4 + 1] - data[b * 4 + 1]) <= tol && Math.abs(data[a * 4 + 2] - data[b * 4 + 2]) <= tol;
+  const join = (a: number, b: number) => { const ra = root(a), rb = root(b); if (ra !== rb) up[rb] = ra; };
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    if (x + 1 < w && like(i, i + 1)) join(i, i + 1);
+    if (y + 1 < h && like(i, i + w)) join(i, i + w);
+  }
+  const count = new Int32Array(n);
+  for (let i = 0; i < n; i++) count[root(i)]++;
+  const minPx = (o.min_pt ?? 36) * scale * scale;
+  type Acc = { n: number; x0: number; y0: number; x1: number; y1: number; r: number; g: number; b: number };
+  const acc = new Map<number, Acc>();
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    const r = root(i);
+    if (count[r] < minPx) continue;
+    let a = acc.get(r);
+    if (!a) acc.set(r, a = { n: 0, x0: x, y0: y, x1: x, y1: y, r: 0, g: 0, b: 0 });
+    a.n++; a.r += data[i * 4]; a.g += data[i * 4 + 1]; a.b += data[i * 4 + 2];
+    if (x < a.x0) a.x0 = x; if (x > a.x1) a.x1 = x; if (y > a.y1) a.y1 = y;
+  }
+  return [...acc.values()].sort((a, b) => b.n - a.n).slice(0, o.max ?? 12).map((a) => ({
+    x: img.x + a.x0 / scale, y: img.y + a.y0 / scale, w: (a.x1 - a.x0 + 1) / scale, h: (a.y1 - a.y0 + 1) / scale,
+    color: [a.r / a.n, a.g / a.n, a.b / a.n] as RGB, fill: a.n / ((a.x1 - a.x0 + 1) * (a.y1 - a.y0 + 1)),
+  }));
+}
+/** The shapes as lines of a reply. */
+export function shapesText(shapes: Shape[]): string {
+  if (!shapes.length) return "";
+  const f = (v: number) => fmt(Math.round(v * 2) / 2);
+  return `## shapes (flat areas of this frame, largest first; global points)\n${shapes.map((s) =>
+    `${hex(s.color)} [${f(s.x)},${f(s.y)} ${f(s.w)}×${f(s.h)}]${s.fill > 0.995 ? "" : ` fills ${Math.round(s.fill * 100)}% of that box`}`).join("\n")}`;
+}
+
 export function still(img: Img, windows: AXWindow[], o: { maxCorners?: number; maxLines?: number } = {}): Still {
   const els = elements(windows);
   const texts = els.filter((e) => e.isText && e.label).map((e) => readText(img, e)).filter((t): t is TextRead => !!t);

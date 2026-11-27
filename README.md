@@ -188,6 +188,11 @@ corners: r≈30 continuous — "Still" · square — "One", "Two", "Three" +6 ·
 | cut off | a thing outside a scroll area that runs 2pt or more past its window | exact |
 | corners | the edge of the fill inside each corner at sub-pixel precision, fitted with a superellipse: exponent 2 is a circular arc, about 2.7 and up a continuous (squircle) corner | arc radius ±1%; continuous radius ±8% (renderers draw the curve slightly differently) |
 
+`shapes:true` adds `## shapes`: the flat areas of the frame, largest first, each as `#colour [x,y w×h]` in global
+points with the share of that box it fills. Neighbouring pixels belong together while each step between them stays
+within 6 per channel, so a gradient is one area and an edge ends it; areas under 36pt² are left out. It answers how
+wide a bar is or where a pill starts when no element and no layer carries the shape (`readShapes` in `still.ts`).
+
 `measure: false` on `eye_snapshot` skips it; while a recording runs it is skipped unless asked for, because reading
 the accessibility tree costs the app frames. Judging what the numbers mean stays with the reader.
 
@@ -199,9 +204,9 @@ outline; the manual comes a chapter at a time, when its part is used. See [The m
 | tool | what |
 |---|---|
 | `eye_drive` | **the one that acts: one session on an app.** Its window recorded, the user's input held, a hand on the mouse and, in a Debug build, a probe inside the app. The first call opens it (`app`; `app_path` starts the app), every call may move, `end:true` closes it and returns what the whole of it looked like. Two ways to move, mixed freely: a `wing` (a line of words, one unbroken motion, things by name: `"7" tap "Add" tap "3" tap "Equals" tap settle`) or exact `steps` (`move`, `click`, `down`/`up`, `scroll`, `pinch`, `rotate`, `smart_zoom`, `swipe`, `press {force}` / `force_click`, `wait`, `wait_until`, `assert`). `hands:false` only watches (no hand, no lock): until `end:true`, for `seconds`, or while a `command` runs. `ask:"…"` puts a yes/no to the person at the machine; `quit:true` quits the app; `duplicates` decides what happens when several copies run. See [Driving live](#driving-live-eye_drive) |
-| `eye_snapshot` | one still look, read for you (the picture is read and deleted, never handed over). `{rect}`: that screen region as it is. `{app}`: "Just a sec…" lock → raise the window even if covered or minimized → frame, element `tree`, `element` at x/y → put everything back exactly → release (the user is held 0.3–0.4s). The reply is `## at rest`: what the frame says by itself |
+| `eye_snapshot` | one still look, in words and numbers. `{rect}`: that screen region as it is. `{app}`: "Just a sec…" lock → raise the window even if covered or minimized → frame, element `tree`, `element` at x/y → put everything back exactly → release (the user is held 0.3–0.4s). The reply is `## at rest`: what the frame says by itself; `shapes:true` adds `## shapes`, every flat area with its bounds and colour |
 | `eye_inspect` | **accessibility view, no recording**: everything the element under a point exposes (default: the pointer), or the element **tree** of an app (`process`) or of the windows visible in a rect, one line per element with its bounds |
-| `eye_report` | **a run as a menu** (default: the open session's run, else the most recent; a run folder works as `csv`). `{}`: the headline and one line per section; `open:"S"` a section, `open:"S1"` one thing with everything around it; `find:"…"` searches it all in plain words and ranks ("most cpu", "worst freeze", "Save button", "after 2s"). See [The menu](#the-menu). Deeper tables: `summary`, `timeline`, `explain` (worst gaps × cursor × element × step × main thread), `hover` (element-under-pointer changes), `compare` (runs), `probe` (probe.ndjson / one layer) |
+| `eye_report` | **a run as a menu** (default: the open session's run, else the most recent; `run:"<name or label>"` for another). `{}`: the headline and one line per section; `open:"S"` a section, `open:"S1"` one thing with everything around it; `find:"…"` searches it all in plain words and ranks ("most cpu", "worst freeze", "Save button", "after 2s"). See [The menu](#the-menu). Deeper tables: `summary`, `timeline`, `explain` (worst gaps × cursor × element × step × main thread), `hover` (element-under-pointer changes), `compare` (runs), `probe` (probe.ndjson / one layer) |
 | `eye_status` | displays (id, points, scale, refresh rate), who holds the screen, **what the open session sees right now** (moving or still, extent, what a viewer noticed over the last seconds, command output, live probe layers, optional `tree`), and with `app` every running copy and build of it |
 
 What a call does without being asked:
@@ -209,9 +214,17 @@ What a call does without being asked:
 - **The probe goes in by itself**, once per app launch, when a session opens on an app. When it cannot (no Debug
   build, Xcode is debugging the app) one line says why and the session goes on. `probe:false` skips it,
   `probe:{match, watch}` chooses layers, `probe:"xcode"` prints the commands to send through Xcode's debugger.
-- **No picture is handed over.** The eye reads every frame and says what it showed; no reply carries an image or
-  the path of one, no keyframes are kept, and the frame read for a still look is deleted once read. The reader's
-  job is to act on what was seen, not to look again.
+- **Words and numbers are the whole interface.** The eye reads every frame and says what it showed; no reply
+  carries an image, the path of one, or the path of a run (a run has a name). The helper writes no frame of a
+  recording to disk, and the frame read for a still look is deleted once read.
+- **The plugin enforces it.** `hooks/guard.ts` is a `PreToolUse` hook on `Bash`, `Read` and context-mode's shell
+  tools. It denies taking a picture of the screen (`screencapture`, the helper's `snapshot` / `capture`, the capture
+  APIs in a script), opening one (`Read` of any image file) and decoding one (PIL, OpenCV, ImageIO), and outside a
+  checkout of the-eye it denies opening a run's files by hand. Each denial names the tool call that answers the
+  same question, and asks for the missing measurement to be reported when none does. The switches are the user's,
+  in the environment Claude Code starts with: `THE_EYE_PICTURES=1` allows pictures (a launch film, say),
+  `THE_EYE_FILES=1` the run files. `bun test/guard.mjs` checks the rules. Installed with `claude mcp add` instead
+  of as a plugin there is no hook, only the replies.
 - **The end of a session is a menu**, not a dump: the verdict, the worst things noticed, and one line per section
   of what the run logged, each thing with an id to open (see [The menu](#the-menu)).
 - **The window comes forward** when a session with a hand opens (also from minimized) and goes back, with everything
@@ -396,7 +409,7 @@ Tests: `bun test/probe-feel-e2e.mjs` (the fixture), `bun test/nootch-see.mjs ['<
 `bun test/probe-cost.mjs '<process>'` (a real debuggable app).
 
 Coordinates are **display-local points, top-left origin**. Runs are stored in `~/Library/Caches/the-eye/runs/<time>_<label>/`
-(`frames.csv`, `frames.csv.meta.json`, `cursor.csv`, `hover.jsonl`, `ax_tree_start.*`, `actions.jsonl`, `stalls.json` when a probe ran, `ax_tree_end.json`, `trail.jsonl`, `extra.json`, `probe.ndjson`; no pictures). Override the location with `THE_EYE_DIR`.
+(`frames.csv`, `frames.csv.meta.json`, `cursor.csv`, `hover.jsonl`, `ax_tree_start.*`, `actions.jsonl`, `stalls.json` when a probe ran, `ax_tree_end.json`, `trail.jsonl`, `extra.json`, `probe.ndjson`; no pictures). Override the location with `THE_EYE_DIR`. Replies name a run by its folder's name only; `eye_report {run}` takes that name, a label, or (for the-eye's own development) a path.
 
 ### Live state
 
@@ -774,7 +787,7 @@ notes are in `show-off/MASTER.md`.
 ```
 eye_drive  { app: "NOOTCH!-Dev", wing: '"Timer" tap settle', end: true, label: "timer-on" }
 eye_drive  { rect: {x:356,y:0,w:800,h:300}, command: "./drive full", label: "timer-on-script" }
-eye_report { runs: [{csv: ".../frames.csv", label: "baseline"}, {csv: ".../frames.csv", label: "timer-on"}] }
+eye_report { runs: ["baseline", "timer-on"] }
 ```
 
 Tests: `bun test/smoke.mjs` (all non-interactive tools), `bun test/guide.mjs` (the manual: the size of what is sent on connect, every chapter, a wing that cannot be read), `bun test/ax.mjs` (AX hover/tree path; never moves the pointer), `bun test/notice.mjs` (what a viewer would notice, on synthetic recordings), `bun test/why-e2e.mjs` (drive → see → why on a fixture app; takes the input lock).

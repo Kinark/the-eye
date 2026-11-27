@@ -2,7 +2,7 @@
 // where the cursor was and what it was over (cursor.csv), what the agent was doing (actions.jsonl), and
 // what the app's main thread was doing (profile.json from Instruments).
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { analyze, loadRun, type Row } from "./analyze.ts";
 import { loadActions as noticeActions, loadSaid, loadStalls, placeSaid, whyGap } from "./notice.ts";
 
@@ -58,7 +58,7 @@ export function explain(csv: string, o: ExplainOptions = {}): string {
   const L: string[] = [];
 
   const a = analyze(rows, meta, { from_s: o.from_s, to_s: o.to_s });
-  L.push(`# explain ${dir}`);
+  L.push(`# explain ${basename(dir)}`);
   L.push(a.overall
     ? `while animating: ${a.overall.fps} fps of ${hz} · hitches ${a.overall.hitches} (long ${a.overall.long_hitches}) · p95 gap ${a.overall.gap_p95_ms}ms · max ${a.overall.gap_max_ms}ms · ${a.segments.length} segments`
     : "no animation detected");

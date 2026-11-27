@@ -6,8 +6,9 @@ What the hand did (elements passed over, presses, where it is now), then the scr
 noticed during this call and what the app told accessibility. `end:true` ends on the session as a MENU (below):
 the verdict, the worst things noticed, and one line per section of what was logged.
 
-No frame is handed over, ever: the eye reads them and says what they show (the words below, the at-rest reading of
-`eye_snapshot`). There is no picture to look at and none is needed.
+Words and numbers are the whole interface: what the frames showed is said below, what a still frame holds by
+`eye_snapshot`, what a run logged by `eye_report`. When none of them answers a question, the answer is to say which
+measurement is missing.
 
 ## WHAT IT LOOKED LIKE
 
@@ -78,9 +79,14 @@ line, uneven gaps, overlaps, a label cut by the window, the shape of each corner
 radius). The rules are narrow on purpose: an empty line means "nothing plainly off", not "perfect".
 `measure:false` skips it.
 
+`shapes:true` adds `## shapes`: every flat area of the frame, largest first, as `#colour [x,y w×h]` in global points,
+with the share of that box it fills when it is not a plain rectangle (a rounded bar ≈ 97%). A gradient is one area;
+an edge ends it. This is how wide a bar is, where a pill starts and how big a gap is when no element carries it.
+
 ## The menu (eye_report)
 
-`eye_report {}` is the open session's run (else the most recent; `csv` takes a run folder). The session's last reply
+`eye_report {}` is the open session's run (else the most recent). `run` takes another by the name its session ended
+on, or by its `label` (the newest so labelled). The session's last reply
 ends on the same menu. Every thing the run logged has an id: a section letter and a number.
 
 | section | what is in it |
@@ -116,8 +122,8 @@ The tables underneath, for numbers:
 | `timeline` | binned time series (frames, idle, worst gap, % moved, luma, extent); `bin_ms` default 50 |
 | `explain` | the worst on-screen gaps joined with where the pointer was, the element under it, the step that ran and, with `profile`, the app's main thread |
 | `hover` | every change of the element under the pointer |
-| `compare` | `runs:[{csv,label},…]` side by side against the first |
-| `probe` | `file: probe.ndjson`: per-layer report, or one layer's per-frame series with `layer_id` |
+| `compare` | `runs:["before","after"]` (names or labels) side by side against the first |
+| `probe` | every layer the probe logged in the run; `layer_id` one layer's series tick by tick, `match` by name |
 
 `from_s` / `to_s` narrow any of them to a stretch.
 

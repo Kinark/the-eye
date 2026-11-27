@@ -1,5 +1,5 @@
 // bun test/still.mjs — the maths on a still frame (src/still.ts), on drawn pixels and made-up frames: no screen needed.
-import { contrast, elements, readCorner, readLayout, readText, still } from "../src/still.ts";
+import { contrast, elements, readCorner, readLayout, readShapes, readText, shapesText, still } from "../src/still.ts";
 
 let failed = 0, n = 0;
 const want = (what, ok, got) => { n++; console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `  (got ${JSON.stringify(got)})`}`); if (!ok) failed++; };
@@ -121,6 +121,27 @@ const el = (name, role, x, y, w, h) => ({ name: `"${name}"`, label: name, role, 
   want("the reading names the corner", /corners: r≈10 circular arc — "Go"/.test(s.text), s.text);
   want("and has a heading that says how it was measured", s.text.startsWith("## at rest"), s.text);
   want("nothing readable: no text at all", still(canvas(50, 50), [{ tree: { role: "AXWindow", frame: [100, 50, 50, 50] } }]).text === "", null);
+}
+
+// Shapes: the flat areas of a frame with their bounds, where no element carries them.
+{
+  const img = canvas(300, 80, [40, 90, 200]);
+  img.fill(rounded(100, 0, 100, 32, 10, 2), [0, 0, 0]);            // a black bar hanging from the top, round corners
+  img.fill((x, y) => x >= 20 && x < 60 && y >= 40 && y < 70, [255, 255, 255]); // a white tile
+  img.fill((x, y) => x >= 250 && x < 253 && y >= 50 && y < 53, [255, 0, 0]);   // a speck: too small to be a shape
+  const shapes = readShapes(img);
+  const bar = shapes.find((s) => s.color[0] < 5 && s.color[2] < 5), tile = shapes.find((s) => s.color[0] > 250 && s.color[1] > 250);
+  want("shapes: the background, the bar and the tile, not the speck", shapes.length === 3, shapes);
+  want("shapes: the background is the largest", shapes[0].w === 300 && shapes[0].h === 80, shapes[0]);
+  want("shapes: the bar's bounds in global points", bar && near(bar.x, 200, 0.5) && near(bar.y, 50, 0.5) && near(bar.w, 100, 1) && near(bar.h, 32, 0.5), bar);
+  want("shapes: a rounded bar does not fill its box", bar && bar.fill > 0.93 && bar.fill < 0.995, bar?.fill);
+  want("shapes: the tile's bounds", tile && near(tile.x, 120, 0.5) && near(tile.y, 90, 0.5) && near(tile.w, 40, 0.5) && near(tile.h, 30, 0.5), tile);
+  const t = shapesText(shapes);
+  want("shapes: said as lines with colour and bounds", /#000000 \[200,50 100×32\] fills 9\d% of that box/.test(t) && /#ffffff \[120,90 40×30\]\n?/.test(t), t);
+  // A gradient is one area: steps of 1 per pixel never end it.
+  const g = canvas(120, 20);
+  for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) g.data.set([x, x, x, 255], (y * g.w + x) * 4);
+  want("shapes: a gradient is one area", readShapes(g).length === 1, readShapes(g).length);
 }
 
 console.log(`\n${n - failed}/${n} passed`);

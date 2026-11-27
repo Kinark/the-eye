@@ -12,6 +12,9 @@ const call = async (name, args = {}, show = 1500) => {
   const t = r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
   if (r.isError) errors++;
   if (r.content.some((c) => c.type === "image") || /\.(png|jpe?g)\b/i.test(t)) { errors++; console.log(`FAIL: ${name} handed over a picture or its path`); }
+  // Nor a file of a run: a run is named, and read through eye_report.
+  const path = t.match(/\S*(Caches\/the-eye|\/runs\/\d{4}-|frames\.csv|\.ndjson|\.jsonl)\S*/);
+  if (path) { errors++; console.log(`FAIL: ${name} named a file of a run: ${path[0]}`); }
   console.log(`\n=== ${name} ${JSON.stringify(args).slice(0, 120)}${r.isError ? " (ERROR)" : ""}\n${t.slice(0, show)}`);
   return t;
 };
@@ -20,17 +23,23 @@ await call("eye_status");
 await call("eye_inspect", {}, 1200);
 await call("eye_inspect", { rect, max_nodes: 30 }, 2000);
 await call("eye_snapshot", { rect });
+const sh = await call("eye_snapshot", { rect, shapes: true, measure: false });
+if (!/## shapes[^\n]*\n#[0-9a-f]{6} \[/.test(sh)) { errors++; console.log("FAIL: shapes:true did not list the flat areas"); }
 // A session that only watches while a command runs: it ends by itself with the report.
 const rw = await call("eye_drive", { rect, command: "sleep 1.5; echo driven", label: "smoke", tree: "none" });
 const csv = rw.match(/^run: (\S+)/m)?.[1];
 if (!csv) { errors++; console.log("FAIL: the report names no run"); }
+if (csv?.includes("/")) { errors++; console.log("FAIL: the run is given as a path, not a name"); }
 if (!/MENU/.test(rw)) { errors++; console.log("FAIL: the report is not a menu"); }
 await call("eye_report", { csv, view: "timeline", bin_ms: 500 }, 600);
 await call("eye_report", { csv, view: "hover" }, 600);
 await call("eye_report", { csv });
 await call("eye_report", { csv, find: "most cpu" });
 await call("eye_report", { csv, open: "M" });
+await call("eye_report", { run: csv, open: "M" });
+await call("eye_report", { run: "smoke" }, 400); // by label: the newest run so labelled
 await call("eye_report", { runs: [{ csv, label: "a" }, { csv, label: "b" }] }, 800);
+await call("eye_report", { runs: [csv, "smoke"] }, 800);
 // A session that watches until it is ended; eye_status says what it sees meanwhile.
 await call("eye_drive", { rect, hands: false, label: "bg", ax: false });
 await new Promise((r) => setTimeout(r, 800));

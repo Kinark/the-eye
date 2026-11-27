@@ -15,7 +15,8 @@ It goes in by itself, once per app launch, when a session opens on an app. From 
 
 ## A/B
 
-The same steps twice with different `label`s, then `eye_report {runs:[{csv,label},…]}`; the first is the baseline.
+The same steps twice with different `label`s, then `eye_report {runs:["before","after"]}` (the labels); the first is
+the baseline.
 Compare runs taken the same way: probe on in both or off in both, `ax` the same, the same steps (not wings: a wing
 aims at things as they are, steps repeat to the millisecond).
 
@@ -36,7 +37,7 @@ For final frame-rate numbers: steps with `ax:false` and `probe:false`.
 - `isolate` (default true on a window, false on a rect): the app's own windows alone, over mid grey, so nothing
   behind a see-through window or over the app is mistaken for its motion.
 - `events` (default true): what the app tells accessibility, on the recording's clock.
-- `label` names the run folder and the reports.
+- `label` names the run: `eye_report {run:"<label>"}` finds it later.
 
 ## Under the pixels
 
@@ -67,10 +68,12 @@ Input is synthetic and reaches apps by another path than a physical trackpad. Va
 scroll, momentum, hover paths, the user's own touch played back (`fingers like:`), your own CGEvent driver
 (`command`), and report what each run measured.
 
-## The files of a run
+## What a run keeps
 
-`~/Library/Caches/the-eye/runs/<time>_<label>/` (`THE_EYE_DIR` moves it): `frames.csv` (one row per display
-refresh), `cursor.csv`, `actions.jsonl`, `events.jsonl`, `hover.jsonl`, `fingers.jsonl`, `stalls.json` (when a probe
-ran), `probe.ndjson` (a link to the probe's own run), `trail.jsonl` (what the hand passed over), `ax_tree_end.json`
-(the elements as the session ended), `extra.json` (the readings the menu's X section shows). No pictures are kept:
-a frame read for a still look is deleted once read. `eye_report {}` reads all of it as the menu.
+Everything a session logged is in its run, and `eye_report` is how it is read: the frames per display refresh
+(`view:"timeline"`, `from_s` / `to_s`, `bin_ms`), the pointer and what it was over (`view:"hover"`, `"explain"`), what
+the hand did (A), what the app told accessibility (E), the elements (U), the main-thread stalls and the functions
+blamed (S, F), CPU and energy (C), every layer the probe followed (L, and `view:"probe"` with `layer_id` for one
+layer tick by tick), the commits and frames under the pixels (X). A run is named in the session's last line
+(`run: …`) and found again by that name or its `label`. A number that is in none of these is a gap in the-eye:
+say which one.
