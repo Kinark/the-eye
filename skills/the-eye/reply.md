@@ -2,9 +2,42 @@
 
 ## Every eye_drive reply
 
-What the hand did (elements passed over, presses, where it is now), then the screen (moving / still), what a viewer
-noticed during this call and what the app told accessibility. `end:true` ends on the session as a MENU (below):
-the verdict, the worst things noticed, and one line per section of what was logged.
+It opens with what you decide the next move from:
+
+```
+● tap Button "Export…" [812,430 90×24] → answered in 84ms: sheet-opened Notes sheet — "Format" [Cancel | Export]
+● tap Button "Export" [900,610 80×24] → ✗ NO ANSWER: it lit up under the finger and nothing else happened: …
+STOPPED THERE, at rest where it pressed. The press on Button "Export" got no answer, and the hand does not act again until a press is answered.
+NOT DONE: "Name" tap
+NEW SINCE YOUR LAST LOOK (+ came, ~ changed, − went):
+  + Sheet [390,240 260×120]
+  + Button "Cancel" [410,310 90×32]
+  ~ StaticText "2 items" was "1 item"
+```
+
+| after the arrow | meaning |
+|---|---|
+| answered in N ms: … | what the first sign was: an accessibility event, the thing's own value, or where the screen changed (and what was there). Check that it is the answer you expected: "the screen changed at StaticText "Status"" is not the popup |
+| nothing to do: … | already so: the tab was selected, the field had the focus |
+| ✗ NO ANSWER | the press reached that thing and nothing came of it. The hand stopped |
+| cannot tell | the screen was already moving there; the hand went on |
+
+| other lines at the top | meaning |
+|---|---|
+| STOPPED: … came up … | a window, sheet, popover or dialog your plan did not name, what it says and its [buttons]. That is news: report it, then deal with it |
+| ✗ MISCLICK … | a person would have pressed something else here: what was there, until how many ms before the landing, what came. A defect of the app's, not of the hand: report it |
+| It is HOLDING the left button | a pull that stopped halfway: go on from there or `up` |
+| The two fingers are STILL ON the trackpad | the same with two fingers: go on, `fingers back`, or `lift`, which decides it |
+| TOUCH at …: it followed · it resisted · it ticked · let go … | what a thing made of two fingers, from landing to rest: `guide:"fingers"`, What a touch came to |
+| … answers the pointer / does not | whether anything on it changed when the hand came (a hover) |
+
+"New" compares the app's windows, popups and named controls with the last reply. What only moved is not listed, nor
+what changes by itself. "(outside the watched window)": the hand cannot go there; open a session on that window. "the
+same windows and the same controls" after a press that should have opened something means it did not.
+
+Then what the hand did (elements passed over, presses, where it is now), the screen (moving / still), what a viewer
+noticed during this call and what the app told accessibility. `end:true` repeats what was found on the way
+(FOUND WHILE DRIVING: put these in what you report) and ends on the session as a MENU (below): the verdict, the worst things noticed, and one line per section of what was logged.
 
 Words and numbers are the whole interface: what the frames showed is said below, what a still frame holds by
 `eye_snapshot`, what a run logged by `eye_report`. When none of them answers a question, the answer is to say which

@@ -216,6 +216,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     /// that moves twice as far changes about twice as much), the largest single frame, the box around all of it in
     /// screen points. A hand that plays reads these as its sight: the last ones are kept so a late reader loses none.
     var binSum = 0.0, binPeak = 0.0, binBox: (x0: Double, y0: Double, x1: Double, y1: Double)? = nil
+    /// WHERE anything changed at all in that time, as separate places: a button lighting up here and a clock ticking there
+    /// are two, not one box around both. Tiles of 8pt are ticked off as pixels change and gathered when written.
+    var tiles: UnsafeMutablePointer<Bool>? = nil, tileW = 0, tileH = 0, tileCells = 1, tilesHit = false
+    var spots: [[Double]] = []
     var motionBins: [[Double]] = []
     var curLuma = 0.0
     var movingSince: Double? = nil
@@ -301,6 +305,12 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         // stayed (a pressed button, a title bar) does not.
         var mx0 = Int.max, my0 = Int.max, mx1 = -1, my1 = -1, mW = 0, mX = 0, mY = 0
         let hasPrev = prev?.count == luma.count
+        if tiles == nil {
+            tileCells = max(1, Int((8 * scale / Double(step)).rounded()))
+            tileW = gw / tileCells + 1; tileH = gh / tileCells + 1
+            tiles = .allocate(capacity: tileW * tileH); tiles!.initialize(repeating: false, count: tileW * tileH)
+        }
+        let tile = tiles!, tc = tileCells, tw = tileW
         luma.withUnsafeBufferPointer { L in
             base!.withUnsafeBufferPointer { B in
                 for i in 0..<L.count {
@@ -313,6 +323,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
                             if x < mx0 { mx0 = x }; if x > mx1 { mx1 = x }
                             if y < my0 { my0 = y }; if y > my1 { my1 = y }
                             mW += d; mX += d * x; mY += d * y
+                            tile[y / tc * tw + x / tc] = true
                         }
                     }
                     if abs(Int(L[i]) - Int(B[i])) > 24 {
@@ -367,6 +378,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         let bx0 = has ? Double(x0) * k : 0, by0 = has ? Double(y0) * k : 0
         let bx1 = has ? Double(x1 + 1) * k : 0, by1 = has ? Double(y1 + 1) * k : 0
         let mv = mx1 >= 0
+        if mv { tilesHit = true }
         buf += String(format: "%.5f,c,%.3f,%.3f,%.5f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.2f,%.2f\n",
                       rel, interval, hasPrev ? Double(diffSum) / n : 0, hasPrev ? Double(changed) / n : 0,
                       Double(lumaSum) / n, bx0, by0, bx1, by1, bx1 - bx0, by1 - by0,
@@ -388,6 +400,29 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         curLuma = Double(lumaSum) / n
         if fracNow > 0.0005 { if movingSince == nil { movingSince = rel }; lastMoving = rel }
         else if let lm = lastMoving, rel - lm > 0.15 { movingSince = nil }
+    }
+
+    /// The places that changed since the last call, tiles that touch (or leave one free between them) taken as one place.
+    func takeSpots() -> [Double] {
+        guard tilesHit, let tiles else { return [] }
+        tilesHit = false
+        let pt = Double(tileCells) * Double(step) / scale
+        var out: [[Double]] = [], todo: [Int] = []
+        for i in 0..<(tileW * tileH) where tiles[i] {
+            var x0 = i % tileW, x1 = x0, y0 = i / tileW, y1 = y0
+            tiles[i] = false; todo = [i]
+            while let j = todo.popLast() {
+                let x = j % tileW, y = j / tileW
+                x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+                for ny in max(0, y - 2)...min(tileH - 1, y + 2) {
+                    for nx in max(0, x - 2)...min(tileW - 1, x + 2) where tiles[ny * tileW + nx] { tiles[ny * tileW + nx] = false; todo.append(ny * tileW + nx) }
+                }
+            }
+            let b = [rect.origin.x + Double(x0) * pt, rect.origin.y + Double(y0) * pt, rect.origin.x + Double(x1 + 1) * pt, rect.origin.y + Double(y1 + 1) * pt]
+            // More places than anyone could name: the rest are told as one.
+            if out.count < 16 { out.append(b) } else { let l = out[15]; out[15] = [min(l[0], b[0]), min(l[1], b[1]), max(l[2], b[2]), max(l[3], b[3])] }
+        }
+        return out.flatMap { $0 }
     }
 
     /// Snapshot of what is visible right now; written to <out>.live.json ~20×/s. Runs on `q`.
@@ -422,6 +457,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         if motionBins.count > 24 { motionBins.removeFirst(motionBins.count - 24) }
         binSum = 0; binPeak = 0; binBox = nil
         o["motion"] = motionBins
+        // [mach seconds at the end of the bin, then x0 y0 x1 y1 of each place that changed in it, screen points]
+        spots.append([motionBins[motionBins.count - 1][0]] + takeSpots())
+        if spots.count > 24 { spots.removeFirst(spots.count - 24) }
+        o["spots"] = spots
         // Is the eye open? Everything above is the LAST reading; these say how old it is and whether the stream lives.
         if lastCallback > 0 { o["age_s"] = machSeconds(mach_absolute_time()) - lastCallback } else { o["age_s"] = NSNull() }
         if streamDead { o["stream_error"] = streamError ?? "the capture stream stopped" } else { o["stream_error"] = NSNull() }
@@ -438,7 +477,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             // Extent of everything differing from the first frame, region-relative AND in display points.
             o["changed_extent"] = ["x0": b.x0, "y0": b.y0, "x1": b.x1, "y1": b.y1, "w": b.x1 - b.x0, "h": b.y1 - b.y0]
             o["changed_extent_screen"] = ["x0": rect.origin.x + b.x0, "y0": rect.origin.y + b.y0,
-                                          "x1": rect.origin.x + b.x1, "y1": rect.origin.y + b.y1]
+                                          "x1": rect.origin.x + b.x1, "y1": rect.origin.y + b.y1, "w": b.x1 - b.x0, "h": b.y1 - b.y0]
         } else {
             o["changed_extent"] = NSNull()
             o["changed_extent_screen"] = NSNull()
@@ -523,7 +562,7 @@ enum AXI {
         else if let x = v as? String { s = x }
         else if let x = v as? NSAttributedString { s = x.string }
         else if let x = v as? URL { s = x.absoluteString }
-        else if let x = v as? NSNumber { s = x.stringValue }
+        else if let x = v as? NSNumber { s = x.doubleValue == x.doubleValue.rounded() || abs(x.doubleValue) >= 1e6 ? x.stringValue : String(format: "%.6g", x.doubleValue) } // 80, not 80.00000000000001
         guard let s else { return nil }
         let clean = s.replacingOccurrences(of: "\n", with: "⏎")
         return clean.count > max ? String(clean.prefix(max)) + "…" : clean
@@ -543,6 +582,11 @@ enum AXI {
         guard let p = vals[kAXPositionAttribute].flatMap(geometry), let s = vals[kAXSizeAttribute].flatMap(geometry),
               p.count == 2, s.count == 2 else { return nil }
         return CGRect(x: p[0], y: p[1], width: s[0], height: s[1])
+    }
+    /// The app says there is no such element any more. An app too busy to answer says nothing, which is not the same.
+    static func isGone(_ el: AXUIElement) -> Bool {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &v) == .invalidUIElement
     }
     static func pid(_ el: AXUIElement) -> pid_t { var p: pid_t = 0; AXUIElementGetPid(el, &p); return p }
 
@@ -579,6 +623,11 @@ enum AXI {
     /// lock overlay), asks the app that owns the topmost real window there instead.
     static func hit(_ p: CGPoint) -> AXUIElement? {
         var el: AXUIElement?
+        if Ghost.on {
+            let app = AXUIElementCreateApplication(Ghost.pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            return AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &el) == .success ? el : nil
+        }
         if AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &el) == .success, let el,
            NSRunningApplication(processIdentifier: pid(el))?.localizedName != "eye-capture" { return el }
         guard let w = topWindow(at: p), let owner = (w["pid"] as? NSNumber)?.int32Value else { return nil }
@@ -990,7 +1039,7 @@ func cmdCapture() async {
         }
     }
     let flushTimer = DispatchSource.makeTimerSource(queue: rec.q)
-    flushTimer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+    flushTimer.schedule(deadline: .now() + 0.1, repeating: 0.1) // a touch is read off these rows while the fingers are still down
     flushTimer.setEventHandler { rec.flush() }
     flushTimer.resume()
     keep.append(flushTimer)
@@ -1282,6 +1331,12 @@ func endInterruptedActions() {
 
 func cmdLock() {
     setvbuf(stdout, nil, _IOLBF, 0)
+    // A ghost hand takes nothing from the user, so there is nothing to hold: the same words, and no lock.
+    if Ghost.on {
+        FileHandle.standardError.write("eye-capture: locked for nothing (ghost)\n".data(using: .utf8)!)
+        while let l = readLine(), l != "release" {}
+        print(json(["ended": "released", "style": "ghost"])); exit(0)
+    }
     var seconds = min(opt("seconds").flatMap(Double.init) ?? 60, 600)
     lockStyle = ["quick", "question"].contains(opt("style") ?? "") ? opt("style")! : "full"
     // Question mode: the lock, its overlay and the question arrive together, with no countdown and no waiting.
@@ -1947,7 +2002,7 @@ enum Win {
         // raise, and its app is not made frontmost, so the app the user was in keeps its windows as they are.
         let overlay = !minimized && !before.contains { $0.number == num }
             && (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains { ($0[kCGWindowNumber as String] as? Int) == num }
-        let wasFront = overlay || (!minimized && frontApp == pid && before.first?.number == num)
+        let wasFront = overlay || Ghost.on || (!minimized && frontApp == pid && before.first?.number == num)
         let t0 = CACurrentMediaTime()
         if !wasFront {
             if minimized { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
@@ -2037,6 +2092,30 @@ enum Win {
 }
 
 
+// MARK: - the ghost hand (tests)
+
+/// `input --ghost <pipe>`: the hand flies, looks and waits as ever, but what it does goes as JSON lines into a pipe the
+/// app under test reads (test/fixtures/popup.swift), not to the system. The user's pointer never moves and nothing has
+/// to be locked, so a test can run while they work. Hit tests ask the app itself, whatever lies over its window.
+enum Ghost {
+    static let path = opt("ghost")
+    static var on: Bool { path != nil }
+    private static let l = NSLock()
+    private static var at = CGPoint(x: 5, y: 5), who: pid_t = 0
+    private static let pipe = path.flatMap { FileHandle(forWritingAtPath: $0) }
+    static var pos: CGPoint { l.lock(); defer { l.unlock() }; return at }
+    static var pid: pid_t { get { l.lock(); defer { l.unlock() }; return who } set { l.lock(); who = newValue; l.unlock() } }
+    static func take(_ e: CGEvent) {
+        let q = e.location
+        l.lock(); defer { l.unlock() }
+        if e.type != .scrollWheel { at = q }
+        let o: [String: Any] = ["type": Int(e.type.rawValue), "x": q.x, "y": q.y, "clicks": Int(e.getIntegerValueField(.mouseEventClickState)),
+                                "dy": Int(e.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)), "dx": Int(e.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)),
+                                "phase": Int(e.getIntegerValueField(.scrollWheelEventScrollPhase)), "momentum": Int(e.getIntegerValueField(.scrollWheelEventMomentumPhase))]
+        pipe?.write((json(o) + "\n").data(using: .utf8)!)
+    }
+}
+
 // MARK: - the hand: one unbroken motion, steered while it flies, feeling what it passes over
 //
 // Exact steps are points with a stop and a thought between each. A hand does not work like that: it flies a whole
@@ -2090,15 +2169,70 @@ extension AXI {
             for k in (vals[kAXChildrenAttribute] as? [AnyObject] ?? []) where isElement(k) { go(k as! AXUIElement, depth + 1) }
         }
         for w in observedWindows(bounds, process: String(pid), limit: 6) { go(w.root, 0) }
+        for m in openMenus(pid) { go(m, 0) }
         return out
+    }
+    /// Menus that are open right now and hang from the app itself (a contextual menu), not from a window.
+    static func openMenus(_ pid: pid_t) -> [AXUIElement] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        return (raw(app, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { text(raw($0, kAXRoleAttribute)) == "AXMenu" }
+    }
+    /// The app as a person would list it: every window, sheet, popover and menu, and each named thing in them that is
+    /// inside what holds it. Compact rows (r role, l label, i identifier, v value, f frame, d disabled, s selected,
+    /// o focused, w which window), so that one look can be compared with the next (src/answer.ts).
+    static func look(pid: pid_t, bounds: CGRect, maxNodes: Int = 1500, seconds: Double = 0.7) -> [String: Any] {
+        let t0 = machSeconds(mach_absolute_time()), end = t0 + seconds
+        var rows: [[String: Any]] = [], visited = 0, cut = false
+        let holders: Set<String> = ["AXWindow", "AXSheet", "AXPopover", "AXMenu", "AXDrawer"]
+        func go(_ el: AXUIElement, _ depth: Int, _ clip: CGRect?, _ w: Int) {
+            if visited >= maxNodes || machSeconds(mach_absolute_time()) > end { cut = true; return }
+            guard depth < 60 else { return }
+            visited += 1
+            let vals = many(el, nodeAttrs + [kAXChildrenAttribute])
+            let n = node(vals, maxText: 80), role = n["role"] as? String ?? "?", f = frame(vals)
+            var clip = clip
+            if holders.contains(role) { clip = f ?? clip }
+            else if let f, let clip, f.width > 0, f.height > 0, !f.intersects(clip) { return }
+            if role != "AXMenuBar", role != "AXScrollBar", holders.contains(role) || label(n) != nil, let f, f.width > 0, f.height > 0 {
+                var o: [String: Any] = ["r": String(role.dropFirst(role.hasPrefix("AX") ? 2 : 0)), "f": [r1(f.minX), r1(f.minY), r1(f.width), r1(f.height)], "w": w]
+                if let l = label(n) { o["l"] = l }
+                if let s = n["subrole"] as? String { o["u"] = String(s.dropFirst(s.hasPrefix("AX") ? 2 : 0)) }
+                if let i = n["identifier"] as? String { o["i"] = i }
+                if let v = n["value"] as? String { o["v"] = v }
+                if n["enabled"] as? Bool == false { o["d"] = true }
+                if n["selected"] as? Bool == true { o["s"] = true }
+                if n["focused"] as? Bool == true { o["o"] = true }
+                rows.append(o)
+            }
+            if role == "AXMenuBar" { return }
+            for k in (vals[kAXChildrenAttribute] as? [AnyObject] ?? []) where isElement(k) { go(k as! AXUIElement, depth + 1, clip, w) }
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var roots = (raw(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter { bool(raw($0, kAXMinimizedAttribute)) != true }
+        for o in observedWindows(bounds, process: String(pid), limit: 6) where !roots.contains(where: { CFEqual($0, o.root) }) { roots.append(o.root) }
+        for (i, r) in (roots + openMenus(pid)).enumerated() { go(r, 0, nil, i) }
+        return ["rows": rows, "cut": cut, "ms": (machSeconds(mach_absolute_time()) - t0) * 1000]
     }
     static let pressable: Set<String> = ["AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXLink", "AXPopUpButton",
                                          "AXTextField", "AXMenuButton", "AXTab", "AXSlider", "AXDisclosureTriangle", "AXCell",
                                          "AXTextArea", "AXComboBox", "AXSwitch", "AXToggle"]
+    /// The elements of these roles inside `root`, `limit` looked at.
+    static func within(_ root: AXUIElement, limit: Int, _ roles: Set<String>) -> [AXUIElement] {
+        var out: [AXUIElement] = [], queue = [root], seen = 0
+        while !queue.isEmpty, seen < limit {
+            let el = queue.removeFirst(); seen += 1
+            let v = many(el, [kAXRoleAttribute, kAXChildrenAttribute])
+            if let r = v[kAXRoleAttribute] as? String, roles.contains(r) { out.append(el) }
+            queue += (v[kAXChildrenAttribute] as? [AXUIElement] ?? [])
+        }
+        return out
+    }
     /// The thing called `q`: exact name beats a name starting with it beats one containing it; among equals, something
     /// you can press. `id`: match the identifier alone. `role`: only that role ("Button").
     static func pick(_ all: [(el: AXUIElement, node: [String: Any])], q: String, role: String?, id: Bool)
-        -> (el: AXUIElement, node: [String: Any], ties: Int)? {
+        -> (el: AXUIElement, node: [String: Any], ties: Int, exact: Bool)? {
         let want = q.lowercased()
         var best: (Double, Int)? = nil, ties = 0
         for (i, c) in all.enumerated() {
@@ -2117,7 +2251,7 @@ extension AXI {
             if best == nil || s > best!.0 { best = (s, i); ties = 1 } else if s == best!.0 { ties += 1 }
         }
         guard let b = best else { return nil }
-        return (all[b.1].el, all[b.1].node, ties)
+        return (all[b.1].el, all[b.1].node, ties, b.0 >= 3)
     }
 }
 
@@ -2125,6 +2259,16 @@ extension AXI {
 /// CGEvent field 137, not in any header). Apps that follow the fingers whatever the setting read it, so ours carry it too.
 func markScrollDirection(_ e: CGEvent) {
     if Hand.natural, let f = CGEventField(rawValue: 137) { e.setIntegerValueField(f, value: 1) }
+}
+
+/// What carries a pull towards a goal: how far along it is, and how to go on, go a bit, stop, start over.
+struct Carrier {
+    let what: String, edge: String
+    /// The pace asked for; how far without an answer is none at all; the first bit, to see what the thing gives.
+    let top: Double, dead: Double, first: Double
+    let at: () -> Double, was: (Double) -> Double, room: () -> Double
+    let go: (Double) -> Void, hop: (Double, Double, @escaping () -> Void) -> String?, halt: () -> Void
+    let strokes: () -> Int, again: ((() -> String) -> String?)?
 }
 
 final class Hand {
@@ -2167,7 +2311,38 @@ final class Hand {
     let cW = 14.0
     /// The touch as it was drawn, for the reply: time, where the fingers were from where they landed, which touch.
     var fTrace: [(t: Double, x: Double, y: Double, n: Int)] = [], fTraceT = 0.0
-    var fWants: Bool { fActive || gOn || mAmpT > 0 || mRoamT > 0 || (pOn && !pUp) }
+    var fWants: Bool { fActive || gOn || vOn || mAmpT > 0 || mRoamT > 0 || (pOn && !pUp) }
+    /// On their way to a goal: the speed they have and the speed wanted (wheel pixels a second). It is eased, so they
+    /// gather speed and brake as a hand does, and stay where they stopped.
+    var vOn = false, vV = CGVector.zero, vVT = CGVector.zero
+    /// How far this touch has been either way from where it landed. A trackpad is only so large: the widest that two
+    /// fingers went in one touch of 63 recorded on this Mac was 558 across and 501 up and down.
+    var fLo = CGPoint.zero, fHi = CGPoint.zero
+    static let pad = CGSize(width: 560, height: 500)
+    /// Leaving slower than this, a trackpad sends no momentum. In the same 63 touches: none of the 19 that did not coast
+    /// had left faster than 328 (over their last 50ms), 43 of the 44 that did had left faster than 316.
+    static let coastsFrom = 320.0
+    /// How a coast dies away: median of 14 recorded ones (202 to 309ms).
+    static let coastTau = 0.228
+    /// Fingers that have just stopped are not still: they tremble by a point, and that is how an app that smooths their
+    /// speed over the events learns that it is nil. (6686 recorded moves, not one of them empty; a trackpad sends nothing
+    /// for a finger that does not move.) A few there-and-backs, then quiet; the sum is what was asked for to the pixel.
+    var qLeft = 0, qNext = 0.0, qOff = CGPoint.zero, qWay = CGPoint(x: 0, y: 1)
+    var trembling: Bool { qLeft > 0 }
+    func tremble(_ t: Double, _ way: CGVector) { qLeft = 6; qNext = t + 0.02; qOff = .zero; qWay = abs(way.dx) > abs(way.dy) ? CGPoint(x: 1, y: 0) : CGPoint(x: 0, y: 1) }
+    /// Landed and not moved yet, which is what stops a thing that coasts (NSEvent.Phase.mayBegin): asked for, and so.
+    var fLand = false, fMay = false
+    /// Every lift since the last reply: when, where the fingers were, how fast they left, whether it coasts.
+    var lifts: [[String: Any]] = []
+    /// The app's haptic ticks, as the probe inside it writes them down: a line each, mach seconds first.
+    var ticksPath: String? = nil, ticksRead: UInt64 = 0, ticks: [Double] = []
+    /// The screen as the recording measures it: what hangs from the top edge (`a` of the expressions), all that changed (`e`).
+    var seenA: CGRect? = nil, seenE: CGRect? = nil
+    /// What the last goal went by, read again once the thing was let go.
+    var mind: (name: String, says: () -> String)? = nil, mindTouch = -1
+    /// What was pressed last and how it was just before, so that the server can ask what became of it; when the finger
+    /// went down (a drag: when it landed). `reached` = the thing a step aimed at, which a click then has to find there.
+    var pressed: AXUIElement? = nil, pressedNode: [String: Any] = [:], downT = 0.0, reached: AXUIElement? = nil
     /// The user took their input back (Esc ×6 ended the lock): everything stops where it is, fingers lift, buttons
     /// are let go, and nothing moves again until a new session's first wing says so.
     var taken = false
@@ -2479,13 +2654,44 @@ final class Hand {
             v.dx += gV.dx * k; v.dy += gV.dy * k
             gOn = false
         }
+        if vOn { v.dx += vV.dx; v.dy += vV.dy; vOn = false; vV = .zero; vVT = .zero }
         if hypot(p.dx, p.dy) < 0.05, hypot(v.dx, v.dy) < 0.5 { p = .zero; v = .zero }
         cP = p; cV = v; cT0 = t
+    }
+    /// Where the fingers were at `t`, between the samples too (lock held).
+    func fingersAt(_ t: Double) -> CGPoint {
+        guard let i = pOdo.lastIndex(where: { $0.t <= t }) else { return pOdo.first.map { CGPoint(x: $0.x, y: $0.y) } ?? fNow }
+        let a = pOdo[i], b = i + 1 < pOdo.count ? (pOdo[i + 1].t, pOdo[i + 1].x, pOdo[i + 1].y) : (now(), Double(fNow.x), Double(fNow.y))
+        let u = b.0 > a.t ? min(1, max(0, (t - a.t) / (b.0 - a.t))) : 1
+        return CGPoint(x: a.x + (b.1 - a.x) * u, y: a.y + (b.2 - a.y) * u)
+    }
+    /// How fast the fingers are going, over the last 50ms: what a trackpad goes by when they lift (lock held).
+    func leaving(_ t: Double) -> CGVector {
+        guard let a = pOdo.last(where: { $0.t <= t - 0.05 }) else { return .zero }
+        return CGVector(dx: (Double(fNow.x) - a.x) / (t - a.t), dy: (Double(fNow.y) - a.y) / (t - a.t))
+    }
+    /// How much further this touch can go that way before the trackpad ends (`d` in wheel pixels, a unit vector).
+    func padRoom(_ d: CGVector) -> Double {
+        guard scrollOpen else { return min(abs(d.dx) > 0.01 ? Hand.pad.width / abs(d.dx) : 1e9, abs(d.dy) > 0.01 ? Hand.pad.height / abs(d.dy) : 1e9) }
+        let x = d.dx > 0 ? Hand.pad.width - (fNow.x - fLo.x) : Hand.pad.width - (fHi.x - fNow.x), y = d.dy > 0 ? Hand.pad.height - (fNow.y - fLo.y) : Hand.pad.height - (fHi.y - fNow.y)
+        return max(0, min(abs(d.dx) > 0.01 ? x / abs(d.dx) : 1e9, abs(d.dy) > 0.01 ? y / abs(d.dy) : 1e9))
+    }
+    /// Reads what the app ticked since the last look (lock held). Two within 50ms over the same place are one: a double
+    /// thud. Two with the fingers further on are two rows of a wheel that turns fast.
+    func feel() {
+        guard let path = ticksPath, let f = FileHandle(forReadingAtPath: path) else { return }
+        defer { try? f.close() }
+        guard (try? f.seek(toOffset: ticksRead)) != nil, let d = try? f.readToEnd(), let cut = d.lastIndex(of: 10) else { return }
+        ticksRead += UInt64(cut - d.startIndex + 1)
+        for l in String(decoding: d[...cut], as: UTF8.self).split(separator: "\n") {
+            if let t = l.split(separator: " ").first.flatMap({ Double($0) }), t - (ticks.last ?? 0) > 0.05 || (scrollOpen && hypot(fingersAt(t).x - fingersAt(ticks.last!).x, fingersAt(t).y - fingersAt(ticks.last!).y) >= 12) { ticks.append(t) }
+        }
     }
     /// What the fingers are doing, in words (for the reply).
     var doing: String {
         if pOn { return "playing (\(Hand.moods[pMood]))" + (pUp ? ", lifted for a moment to watch (they land again by themselves)" : pHoldT0 > 0 ? ", holding still to watch" : "") }
         if gOn { return String(format: "going on at %.0fpt/s", hypot(gV.dx, gV.dy)) }
+        if fMay { return "resting, not moved yet" }
         if mRoamT > 0 { return String(format: "roaming within %.0fpt", mRoamT) }
         if mAmpT > 0 { return mEllT == 0 ? String(format: "waving ±%.0fpt at %.1f a second", mAmpT, mHzT) : String(format: "stirring a circle of %.0fpt at %.1f a second", mAmpT, mHzT) }
         return "holding still"
@@ -2501,13 +2707,135 @@ final class Hand {
     }
     var trail: [Seg] = [], dropped = 0
     var livePath: String? = nil, blind: String? = nil, screenMoving = false
-    var targetPid: pid_t = 0
+    var targetPid: pid_t = 0 { didSet { Ghost.pid = targetPid } }
+
+    // ---- What comes up while the hand is busy. A person who sees a dialog appear stops reaching for the button they
+    // had in mind. `known` = the windows whoever steers has been told about; anything else the app puts on screen
+    // came since. It is looked at (what it is, what it says, can it be pressed), and unless the plan names something
+    // in it, the hand brakes and hands the moment back.
+    struct Came {
+        let n: Int, t: Double, pid: pid_t, owner: String
+        /// Where it is now: a sheet is small when it begins to open.
+        var frame: CGRect
+        /// nil = not known yet: its content is often filled in a beat after the window exists.
+        var matters: Bool? = nil
+        /// It asks for an answer before anything else: a sheet, a dialog, the system.
+        var asks = false, what = "", says = ""
+    }
+    let eyes = NSLock() // one look at the windows at a time; never taken with `lock` held
+    var known = Set<Int>(), cameList: [Came] = [], met: [Int] = [], watching = false
+    static let systemAsks: Set<String> = ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "universalAccessAuthWarn"]
+    /// How long an empty window is given to say what it is.
+    let fillS = 0.2
+
+    static func windowsNow(_ pid: pid_t) -> [(n: Int, pid: pid_t, owner: String, frame: CGRect)] {
+        (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w in
+            guard let n = w[kCGWindowNumber as String] as? Int, let p = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat], ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0 else { return nil }
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            guard p == pid || systemAsks.contains(owner) else { return nil }
+            let f = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            return f.width >= 24 && f.height >= 14 ? (n, p, owner, f) : nil
+        }
+    }
+    /// What this window is and says. `matters` stays nil while there is nothing in it yet.
+    private func read(_ c: Came) -> Came {
+        var c = c
+        if Hand.systemAsks.contains(c.owner) { c.matters = true; c.asks = true; c.what = "a system dialog (\(c.owner))"; return c }
+        let app = AXUIElementCreateApplication(c.pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var el: AXUIElement?
+        let holders: Set<String> = ["AXWindow", "AXSheet", "AXPopover", "AXMenu", "AXDrawer", "AXHelpTag"]
+        guard AXUIElementCopyElementAtPosition(app, Float(c.frame.midX), Float(c.frame.midY), &el) == .success, var cur = el else { return c }
+        for _ in 0..<30 where !holders.contains(AXI.text(AXI.raw(cur, kAXRoleAttribute)) ?? "") {
+            guard let p = AXI.raw(cur, kAXParentAttribute), AXI.isElement(p) else { return c }
+            cur = p as! AXUIElement
+        }
+        // Still empty: the touch went through to the window behind it.
+        guard let f = Win.frameOf(cur), f.width * f.height <= c.frame.width * c.frame.height * 1.6 else { return c }
+        let role = AXI.text(AXI.raw(cur, kAXRoleAttribute)) ?? "", sub = AXI.text(AXI.raw(cur, kAXSubroleAttribute)) ?? ""
+        let title = AXI.text(AXI.raw(cur, kAXTitleAttribute), max: 80) ?? ""
+        var (texts, buttons) = Watch.contents(cur)
+        if role == "AXMenu" { buttons = (AXI.raw(cur, kAXChildrenAttribute) as? [AXUIElement] ?? []).compactMap { AXI.text(AXI.raw($0, kAXTitleAttribute), max: 40) }.filter { !$0.isEmpty }.prefix(8).map { $0 } }
+        if role == "AXHelpTag" { texts = [AXI.text(AXI.raw(cur, kAXValueAttribute), max: 120) ?? texts.first ?? ""] }
+        c.asks = role == "AXSheet" || sub == "AXDialog" || sub == "AXSystemDialog"
+        c.what = (c.asks && role == "AXWindow" ? "Dialog" : role == "AXHelpTag" ? "Tooltip" : String(role.dropFirst(2))) + (title.isEmpty ? "" : " \"\(title)\"") + " [\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height))]"
+        c.says = (texts.filter { !$0.isEmpty && $0 != title }.map { "\"\($0)\"" } + (buttons.isEmpty ? [] : ["[\(buttons.joined(separator: " | "))]"])).joined(separator: " ")
+        if role == "AXHelpTag" { c.matters = false }
+        else if c.asks ? !(texts.isEmpty && buttons.isEmpty) : !buttons.isEmpty { c.matters = true }
+        else if !AXI.within(cur, limit: 150, AXI.pressable).isEmpty { c.matters = true }
+        return c
+    }
+    /// One look at the app's windows: what is new since `known`, and what it is.
+    func lookAtWindows() {
+        eyes.lock(); defer { eyes.unlock() }
+        lock.lock(); let pid = targetPid, old = known, had = cameList; lock.unlock()
+        guard pid != 0 else { return }
+        let t = now(), list = Hand.windowsNow(pid)
+        // Gone again before anyone was told: nothing to deal with.
+        var next = had.compactMap { c in list.first { $0.n == c.n }.map { w in var c = c; c.frame = w.frame; return c } }
+        for w in list where !old.contains(w.n) && !next.contains(where: { $0.n == w.n }) { next.append(Came(n: w.n, t: t, pid: w.pid, owner: w.owner, frame: w.frame)) }
+        // One that said nothing in its first moment is not waited for, but looked at again: it may still fill in.
+        for i in next.indices where next[i].matters == nil || (next[i].what.isEmpty && t - next[i].t < 2) {
+            next[i].matters = nil
+            next[i] = read(next[i])
+            if next[i].matters == nil, now() - next[i].t > fillS { next[i].matters = next[i].asks }
+        }
+        lock.lock(); cameList = next.filter { !known.contains($0.n) }; lock.unlock()
+    }
+    /// Something that came and has to be dealt with (`busy`: fingers down or a button held, when a panel or a value
+    /// bubble may well be what the drag brings: only what asks for an answer counts). Call with the lock held.
+    func stranger(busy: Bool) -> Came? { cameList.first { $0.matters == true && (!busy || $0.asks) } }
+    /// Whoever steers named a thing in this window: they know about it.
+    func meet(_ el: AXUIElement) {
+        guard let n = Win.id(el) else { return }
+        lock.lock(); if cameList.contains(where: { $0.n == n }) { cameList.removeAll { $0.n == n }; known.insert(n); met.append(n) }; lock.unlock()
+    }
+    /// Before the hand acts: a window that has only just come is given its moment to say what it is.
+    func surprise(busy: Bool) -> Came? {
+        lookAtWindows()
+        for _ in 0..<14 {
+            lock.lock(); let open = cameList.contains { $0.matters == nil }; lock.unlock()
+            if !open { break }
+            usleep(16000); lookAtWindows()
+        }
+        lock.lock(); defer { lock.unlock() }
+        return stranger(busy: busy)
+    }
+
+    // ---- The landing. What a touch where the hand is going would reach, all the way there: the hand itself looks
+    // again until the last moment, a person cannot. They correct a reach 117 to 160ms after something changed and call
+    // a press off after about 206ms (Saunders & Knill 2003, 2005; Mirabella et al. 2006), so what changes later than
+    // that before they are on it gets pressed. Told, never pressed (src/answer.ts says it in words).
+    struct Late {
+        var wasLabel: String, wasFrame: CGRect?, wasFor: Double
+        /// What became of it: "moved" (now at `nowAt`), "covered", "gone".
+        var how: String, nowAt: CGRect?
+        var cameLabel: String, cameFrame: CGRect?
+        /// How long until the hand would have been on it, how far it still was, how fast it was going; when.
+        var landIn: Double, away: Double, v: Double, t: Double
+        var row: [String: Any] { ["was": wasLabel, "was_frame": Hand.fr(wasFrame), "was_ms": wasFor * 1000, "how": how, "now_at": Hand.fr(nowAt),
+                                  "came": cameLabel, "came_frame": Hand.fr(cameFrame), "land_ms": landIn * 1000, "away": away, "speed": v] }
+    }
+    /// How long this hand needs from `d` points away until it is within `r` of where it is going (its own closing law).
+    func landing(_ d: Double, within r: Double) -> Double {
+        var left = d, t = 0.0
+        while left > r, t < 3 { left -= min(speed, max(70, left * 14)) * 0.002; t += 0.002 }
+        return t
+    }
+    /// The cursor the app shows, when it is one with a name. An arrow says nothing.
+    static func cursorName() -> String? {
+        guard !Ghost.on, let c = NSCursor.currentSystem else { return nil }
+        let named: [(String, NSCursor)] = [("a pointing hand", .pointingHand), ("a hand", .openHand), ("left-right arrows", .resizeLeftRight), ("up-down arrows", .resizeUpDown), ("a crosshair", .crosshair)]
+        return named.first { $0.1.image.size != .zero && $0.1.image.size == c.image.size && $0.1.hotSpot == c.hotSpot }?.0
+    }
+
     var senseUntil = 0.0
     var started = false
     let tau = 0.04 // how fast velocity follows what was asked: the hand's mass
 
     init(buttons: Buttons, src: CGEventSource?, post: @escaping (CGEvent?) -> Void) { self.buttons = buttons; self.src = src; self.post = post }
-    static func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+    static func pointer() -> CGPoint { Ghost.on ? Ghost.pos : CGEvent(source: nil)?.location ?? .zero }
     func now() -> Double { machSeconds(mach_absolute_time()) }
     var resting: Bool { if case .rest = aim { return hypot(vel.dx, vel.dy) < 0.5 }; return false }
 
@@ -2540,9 +2868,9 @@ final class Hand {
             let t = now(), dt = min(0.05, t - last)
             last = t
             lock.lock()
-            if resting, !scrollOpen, !fWants, !fLift, !momOn, !(pOn && pUp) { vel = .zero; lock.unlock(); continue }
+            if resting, !scrollOpen, !fWants, !fLift, !fLand, !fMay, !momOn, !(pOn && pUp) { vel = .zero; lock.unlock(); continue }
             // The eye shut, or nobody steering any more: brake where it is (velocity eases out, it does not snap).
-            if blind != nil || taken { aim = .rest; fActive = false; fFlick = false; momOn = false; gOn = false; mAmpT = 0; mRoamT = 0; pOn = false; pUp = false; if scrollOpen { fLift = true } }
+            if blind != nil || taken { aim = .rest; fActive = false; fFlick = false; momOn = false; gOn = false; vOn = false; vV = .zero; fLand = false; mAmpT = 0; mRoamT = 0; pOn = false; pUp = false; if scrollOpen || fMay { fLift = true } }
             if t > deadman { deadman = .infinity; if case .heading = aim { aim = .rest; coasted = true } }
             var vd = CGVector.zero
             switch aim {
@@ -2592,11 +2920,12 @@ final class Hand {
                 if t > fDeadman { pOn = false; pUp = false; fDeadman = .infinity; fCoasted = true }
                 else if t >= pNext { plot(t) }
             }
-            if fWants {
+            if fWants || fLand {
                 // Fingers landing ends whatever was still coasting, as a touch does.
                 if momOn || momOpen { if momOpen { scrolls.append((0, 3, 0, 0)) }; momOn = false; momOpen = false }
-                if !scrollOpen {
-                    scrollOpen = true; scrolls.append((1, 0, 0, 0))
+                if fLand { fLand = false; if !scrollOpen, !fMay { fMay = true; fLanded = t; scrolls.append((128, 0, 0, 0)) } }
+                if fWants, !scrollOpen {
+                    scrollOpen = true; fMay = false; scrolls.append((1, 0, 0, 0)); fLo = .zero; fHi = .zero
                     fOrg = .zero; fSent = .zero; fNow = .zero; cP = .zero; cV = .zero; cT0 = t
                     mAmp = 0; mRoam = 0; mPh = 0; mHz = mHzT; mEll = mEllT; mAx = mAxT
                     fTouch += 1; fLanded = t; if gOn { gT0 = t }
@@ -2613,7 +2942,15 @@ final class Hand {
                     if t >= pSubs[q].t0 + pSubs[q].dur { fOrg.x += pSubs[q].dx; fOrg.y += pSubs[q].dy; pSubs.remove(at: q) } else { q += 1 }
                 }
                 if pOn, !gOn, t >= pNext { plot(t) }
-                var cx = Double(fOrg.x), cy = Double(fOrg.y)
+                if fActive || vOn || gOn || pOn || fLift || mAmpT > 0 || mRoamT > 0 { if !(vOn && vVT == .zero) || fLift { qLeft = 0 }; qOff = .zero }
+                else if qLeft > 0, t >= qNext { qOff = qOff == .zero ? qWay : .zero; qLeft -= 1; qNext = t + Double.random(in: 0.016...0.042); if qLeft == 0 { qOff = .zero } }
+                if vOn {
+                    let e = 1 - exp(-dt / 0.05)
+                    vV.dx += (vVT.dx - vV.dx) * e; vV.dy += (vVT.dy - vV.dy) * e
+                    fOrg.x += vV.dx * dt; fOrg.y += vV.dy * dt
+                    if vVT == .zero, hypot(vV.dx, vV.dy) < 4 { tremble(t, vV); vOn = false; vV = .zero }
+                }
+                var cx = Double(fOrg.x + qOff.x), cy = Double(fOrg.y + qOff.y)
                 for sub in pSubs {
                     let u = max(0, (t - sub.t0) / sub.dur), m = u * u * u * (10 - 15 * u + 6 * u * u), b = sin(.pi * u)
                     cx += sub.dx * m + sub.bx * b * b; cy += sub.dy * m + sub.by * b * b
@@ -2629,7 +2966,7 @@ final class Hand {
                     if u >= 1 {
                         fActive = false
                         fOrg.x += fPath[fPath.count - 1].x; fOrg.y += fPath[fPath.count - 1].y
-                        if fFlick { fLift = true }
+                        if fFlick { fLift = true } else { tremble(t, CGVector(dx: fPath[fPath.count - 1].x - fPath[max(0, fPath.count - 8)].x, dy: fPath[fPath.count - 1].y - fPath[max(0, fPath.count - 8)].y)) }
                     }
                 } else if gOn {
                     // A heading: up to speed in a tenth of a second, then steady, until the next word.
@@ -2665,6 +3002,7 @@ final class Hand {
                 fSent.dx += CGFloat(ix); fSent.dy += CGFloat(iy)
                 if iy != 0 || ix != 0 { scrolls.append((2, 0, iy, ix)) }
                 fNow = CGPoint(x: cx, y: cy)
+                fLo = CGPoint(x: min(fLo.x, cx), y: min(fLo.y, cy)); fHi = CGPoint(x: max(fHi.x, cx), y: max(fHi.y, cy))
                 pTravel += hypot(cx - Double(pXY.x), cy - Double(pXY.y)); pXY = fNow
                 if pOdo.isEmpty || t - pOdo[pOdo.count - 1].t > 0.02 {
                     pOdo.append((t, pTravel, cx, cy))
@@ -2675,19 +3013,23 @@ final class Hand {
                     if fTrace.count > 3000 { fTrace.removeFirst(600) }
                 }
             }
-            if scrollOpen, !fActive, !fLift, t > fDeadman { fLift = true; fCoasted = true }
+            if scrollOpen || fMay, !fActive, !fLift, t > fDeadman { fLift = true; fCoasted = true }
             if fLift, !fActive {
                 fLift = false; if !(pOn && pUp) { fDeadman = .infinity }
+                if fMay { fMay = false; scrolls.append((8, 0, 0, 0)) } // came down and left without moving
                 if scrollOpen {
                     scrollOpen = false; scrolls.append((4, 0, 0, 0))
-                    if fFlick { mom = fEndVel; momAcc = .zero; momOn = true; momOpen = false }
+                    // Fast enough as they leave, what they were moving coasts on. Whoever took the input back wants it still.
+                    let v = blind != nil || taken ? .zero : fFlick ? fEndVel : leaving(t), coasts = hypot(v.dx, v.dy) > Hand.coastsFrom
+                    if coasts { mom = v; momAcc = .zero; momOn = true; momOpen = false }
+                    lifts.append(["t": t, "x": Double(fNow.x), "y": Double(fNow.y), "vx": Double(v.dx), "vy": Double(v.dy), "coasts": coasts, "n": fTouch])
                 }
-                fFlick = false
+                fFlick = false; vOn = false; vV = .zero; vVT = .zero
                 // The touch is over: nothing of it lives on into the next.
                 gOn = false; mAmpT = 0; mRoamT = 0; mAmp = 0; mRoam = 0; cP = .zero; cV = .zero
                 if !pUp { pOn = false }; pSubs = []
             } else if momOn {
-                mom.dx *= exp(-dt / 0.135); mom.dy *= exp(-dt / 0.135)
+                mom.dx *= exp(-dt / Hand.coastTau); mom.dy *= exp(-dt / Hand.coastTau)
                 momAcc.dx += mom.dx * dt; momAcc.dy += mom.dy * dt
                 let ix = Int32(momAcc.dx), iy = Int32(momAcc.dy)
                 momAcc.dx -= Double(ix); momAcc.dy -= Double(iy)
@@ -2730,6 +3072,11 @@ final class Hand {
             else if age > 1.5 { why = String(format: "the recording ended, or its helper stopped, %.1fs ago", age) }
             else if (o["frames_total"] as? NSNumber)?.intValue == 0 { why = "the recording has not delivered a single image" }
             mv = (o["moving"] as? Bool) ?? false
+            let box = { (k: String) -> CGRect? in
+                guard let b = o[k] as? [String: Any], let x0 = (b["x0"] as? NSNumber)?.doubleValue, let x1 = (b["x1"] as? NSNumber)?.doubleValue, let y0 = (b["y0"] as? NSNumber)?.doubleValue, let y1 = (b["y1"] as? NSNumber)?.doubleValue else { return nil }
+                return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+            }
+            lock.lock(); seenA = box("anchored_screen"); seenE = box("changed_extent_screen"); lock.unlock()
             if let bins = o["motion"] as? [[Double]] {
                 lock.lock(); pSee(bins, t0Mach: (o["t0_mach"] as? NSNumber)?.doubleValue ?? 0); lock.unlock()
             }
@@ -2738,11 +3085,12 @@ final class Hand {
     }
 
     private func sense() {
-        var lastP = CGPoint(x: -1e9, y: -1e9), lastT = 0.0, lastLive = 0.0
+        var lastP = CGPoint(x: -1e9, y: -1e9), lastT = 0.0, lastLive = 0.0, lastWin = 0.0
         while true {
             usleep(4000)
             let t = now()
             if t - lastLive > 0.045 { lastLive = t; if t < senseUntil { readLive() } }
+            if t - lastWin > 0.03 { lastWin = t; if watching, t < senseUntil { lookAtWindows() } }
             lock.lock()
             let on = t < senseUntil, p = resting ? Hand.pointer() : pos
             lock.unlock()
@@ -2784,6 +3132,63 @@ final class Hand {
         return out
     }
 
+    enum Reach { case found(el: AXUIElement, name: String, frame: CGRect, ties: Int, exact: Bool, waited: Double), not(String, inSight: [String]?) }
+    /// A thing by name, looked for until it is there to be touched: in sight, with nothing over it. What the last press
+    /// opened takes a moment to arrive, so "it is not there" is only believed after `patience` seconds; and just after a
+    /// press a name that only partly fits is not taken at once: the thing really called that may be on its way.
+    func reach(_ q: String, role: String?, id: Bool, bounds b: CGRect, patience: Double, stop: () -> String?) -> Reach {
+        let t0 = now(), fresh = t0 - downT < 1.5
+        var last = Reach.not("there is no \(role ?? "thing") called \"\(q)\" in sight", inSight: nil)
+        while true {
+            if let why = stop() { return .not(why, inSight: nil) }
+            let all = AXI.sight(pid: targetPid, bounds: b), waited = now() - t0
+            if let hit = AXI.pick(all, q: q, role: role, id: id), hit.exact || !fresh || waited > min(0.45, patience) {
+                let name = AXI.short(hit.node)
+                if let f = AXI.frame(AXI.many(hit.el, [kAXPositionAttribute, kAXSizeAttribute])) {
+                    // Reaching for it is looking at it: if something else would take the touch there, the hand does not go.
+                    let c = CGPoint(x: min(max(f.midX, b.minX + 2), b.maxX - 2), y: min(max(f.midY, b.minY + 2), b.maxY - 2))
+                    // (An app asked for the first time can take longer than the hit-test's patience: ask again before believing "nothing".)
+                    var top = AXI.hit(c)
+                    for _ in 0..<3 where top == nil { usleep(80000); top = AXI.hit(c) }
+                    guard let top, !AXI.related(top, hit.el) else {
+                        return .found(el: hit.el, name: name, frame: f, ties: hit.ties, exact: hit.exact, waited: waited)
+                    }
+                    last = .not("\(name) is there but not in sight: \(describe(top).label) is over it at \(Int(c.x)),\(Int(c.y))", inSight: nil)
+                } else { last = .not("\(name) has no place on screen", inSight: nil) }
+            } else if waited >= patience {
+                var seen = Set<String>()
+                let there = all.filter { AXI.pressable.contains($0.node["role"] as? String ?? "") }.map { AXI.short($0.node) }
+                    .filter { seen.insert($0).inserted }.prefix(40).map { $0 }
+                // The app may well have it, outside the window this session watches: that is another answer than "no such thing".
+                let far = AXI.sight(pid: targetPid, bounds: .init(x: -1e5, y: -1e5, width: 2e5, height: 2e5))
+                if let o = AXI.pick(far, q: q, role: role, id: id), o.exact, let f = o.node["frame"] as? [Double] {
+                    return .not("\(AXI.short(o.node)) is at \(Int(f[0])),\(Int(f[1])) \(Int(f[2]))×\(Int(f[3])), outside what this session watches: end it and open one on that window (window:\"…\") or on a rect that holds both", inSight: there)
+                }
+                return .not("there is no \(role ?? "thing") called \"\(q)\" in sight" + (patience >= 0.3 ? String(format: " (looked for %.1fs)", waited) : ""), inSight: there)
+            }
+            if now() - t0 >= patience { return last }
+            usleep(60000)
+        }
+    }
+    /// The finger is about to go down here: what it is and how it is now. A disabled control is not pressed.
+    func aboutToPress(_ el: AXUIElement?) -> (what: String, refuse: String?) {
+        let d = describe(el), n = el.map { AXI.node(AXI.many($0, AXI.nodeAttrs), maxText: 80) } ?? [:]
+        if n["enabled"] as? Bool == false, AXI.pressable.contains(n["role"] as? String ?? "") {
+            return (d.label, "\(d.label) is disabled: not pressed")
+        }
+        lock.lock(); pressed = el; pressedNode = n; lock.unlock()
+        return (d.label, nil)
+    }
+    /// What became of the thing pressed last: itself as it is now, or gone.
+    func pressedNow() -> [String: Any] {
+        lock.lock(); let el = pressed, was = pressedNode; lock.unlock()
+        guard let el else { return ["ok": true, "known": false] }
+        let v = AXI.many(el, AXI.nodeAttrs)
+        // An app too busy to answer has not changed anything.
+        if v.isEmpty, !AXI.isGone(el) { return ["ok": true, "known": false, "was": was] }
+        return ["ok": true, "known": !was.isEmpty, "was": was, "gone": AXI.isGone(el), "now": AXI.node(v, maxText: 80)]
+    }
+
     /// One wing: the moves in order, as one motion. Returns what was done, what was passed over, where it is now.
     func wing(_ c: [String: Any], pressAllowed: (CGPoint) -> String?, scrollAllowed: (CGPoint) -> String?) -> [String: Any] {
         let moves = c["moves"] as? [[String: Any]] ?? []
@@ -2794,8 +3199,17 @@ final class Hand {
         targetPid = (c["pid"] as? NSNumber)?.int32Value ?? 0
         if let b = c["bounds"] as? [NSNumber], b.count == 4 { bounds = CGRect(x: b[0].doubleValue, y: b[1].doubleValue, width: b[2].doubleValue, height: b[3].doubleValue) } else { bounds = nil }
         livePath = c["live"] as? String
+        if let f = c["ticks"] as? String, f != ticksPath { ticksPath = f; ticksRead = 0; ticks = [] } else if c["ticks"] == nil { ticksPath = nil }
         senseUntil = t0 + 60
         if (c["fresh"] as? Bool) == true { taken = false }
+        let pid0 = targetPid
+        // The eyes stay open between wings, so what came up while nobody was moving has its own moment too.
+        known = Set((c["known"] as? [NSNumber])?.map(\.intValue) ?? Hand.windowsNow(pid0).map(\.n)); cameList.removeAll { known.contains($0.n) }; met = []
+        watching = (c["end"] as? Bool) != true
+        // A step's own pace is for that step; the words' pace stays.
+        let pace0 = speed
+        if let v = (c["pace"] as? NSNumber)?.doubleValue { speed = max(20, min(4000, v)) }
+        defer { if c["pace"] != nil { lock.lock(); speed = pace0; lock.unlock() } }
         let wasTaken = taken
         if resting { pos = Hand.pointer() }
         deadman = .infinity; fDeadman = .infinity; edge = false; coasted = false
@@ -2809,6 +3223,7 @@ final class Hand {
         var inSight: [String]? = nil
         var thing: AXUIElement? = nil, thingName = ""
         var done = 0
+        var reached = "", came: Came? = nil, late: Late? = nil, lates: [[String: Any]] = [], place: (el: AXUIElement?, label: String, frame: CGRect?, t: Double, p: CGPoint)? = nil, landedT = 0.0
         func locked<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
         func set(_ a: Aim) { locked { if resting { pos = Hand.pointer() }; aim = a; arrived = false; edge = false; lastDist = .infinity; deadman = .infinity } }
         func inside(_ p: CGPoint) -> CGPoint {
@@ -2826,6 +3241,21 @@ final class Hand {
                 usleep(3000)
             }
         }
+        /// Fingers on the trackpad or a button held: something is being pulled.
+        func pulling() -> Bool { !buttons.all.isEmpty || locked { scrollOpen || fMay } }
+        /// The same wait with the eyes open: what comes up ends it.
+        func watch(_ seconds: Double, _ cond: () -> Bool) -> String? {
+            let r = wait(seconds) {
+                if let s = locked({ stranger(busy: !buttons.all.isEmpty || scrollOpen) }) { came = s; return true }
+                return cond()
+            }
+            return came != nil ? "something came up" : r
+        }
+        /// Before a move that acts.
+        func clear() -> String? {
+            if let s = surprise(busy: pulling()) { came = s; return "something came up" }
+            return nil
+        }
         func halt() {
             locked { if case .heading = aim { aim = .rest }; deadman = .infinity }
             _ = wait(0.7) { locked { hypot(vel.dx, vel.dy) < 3 } }
@@ -2833,7 +3263,7 @@ final class Hand {
         func here() -> CGPoint { locked { resting ? Hand.pointer() : pos } }
         func mark(_ i: Int, _ k: String, _ wall0: Double, _ what: String) {
             let p = here()
-            marks.append(["i": i, "k": k, "t": now(), "wall0": wall0, "wall1": Date().timeIntervalSince1970, "x": p.x, "y": p.y, "what": what])
+            marks.append(["i": i, "k": k, "t": now(), "down": downT, "wall0": wall0, "wall1": Date().timeIntervalSince1970, "x": p.x, "y": p.y, "what": what])
         }
         func stopsAfter(_ i: Int) -> Bool {
             guard i + 1 < moves.count, let k = moves[i + 1]["k"] as? String else { return true }
@@ -2842,9 +3272,361 @@ final class Hand {
         func fly(to p: CGPoint, stop: Bool) -> String? {
             let from = here(), q = inside(p)
             set(.point(q, stop: stop))
-            return wait(hypot(q.x - from.x, q.y - from.y) / max(20, speed) * 4 + 2) { locked { arrived } }
+            // A place has no name to hold the hand to: what is there as it sets off is what whoever steers had seen.
+            // Once the hand is over it, a change may be the thing's own answer to the pointer (a row that shows its
+            // buttons): then it only counts when one control has taken the place of another.
+            let first = stop && buttons.all.isEmpty ? AXI.hit(q) : nil, d0 = first.map(describe), role0 = first.flatMap { AXI.text(AXI.raw($0, kAXRoleAttribute)) } ?? ""
+            place = first == nil ? nil : (first, d0!.label, d0!.frame, now(), q)
+            var lastLook = now(), before = from
+            let r = watch(hypot(q.x - from.x, q.y - from.y) / max(20, speed) * 4 + 2) {
+                if let pl = place, late == nil, now() - lastLook > 0.03 {
+                    lastLook = now()
+                    let h = here(), top = AXI.hit(q)
+                    defer { before = h }
+                    if let top, !CFEqual(top, pl.el!), !AXI.related(top, pl.el!), !AXI.related(pl.el!, top) {
+                        let d = describe(top), swapped = AXI.pressable.contains(role0) && AXI.pressable.contains(AXI.text(AXI.raw(top, kAXRoleAttribute)) ?? "")
+                        if d.label != pl.label, swapped || !(d.frame?.contains(before) ?? false) {
+                            let f = pl.frame ?? .zero, away = hypot(q.x - h.x, q.y - h.y)
+                            late = Late(wasLabel: pl.label, wasFrame: pl.frame, wasFor: now() - pl.t, how: AXI.isGone(pl.el!) ? "gone" : (Win.frameOf(pl.el!) ?? f).contains(q) ? "covered" : "moved", nowAt: Win.frameOf(pl.el!),
+                                        cameLabel: d.label, cameFrame: d.frame, landIn: landing(away, within: max(2, min(f.width, f.height) / 2)), away: away, v: locked { hypot(vel.dx, vel.dy) }, t: now())
+                        }
+                    }
+                }
+                return locked { arrived }
+            }
+            landedT = now()
+            return r
+        }
+        /// A thing by name, wherever the app has it, and its frame when it can be touched where it is.
+        func named(_ g: [String: Any], anywhere: Bool = false) -> AXUIElement? {
+            let q = g["q"] as? String ?? "", room = anywhere ? CGRect(x: -1e5, y: -1e5, width: 2e5, height: 2e5) : bounds ?? .infinite
+            return AXI.pick(AXI.sight(pid: targetPid, bounds: room), q: q, role: g["role"] as? String, id: (g["id"] as? Bool) == true).flatMap { !anywhere || $0.exact || g["id"] != nil ? $0.el : nil }
+        }
+        func touchable(_ el: AXUIElement) -> CGRect? {
+            guard let b = bounds, let f = Win.frameOf(el), b.contains(CGPoint(x: f.midX, y: f.midY)), let top = AXI.hit(CGPoint(x: f.midX, y: f.midY)), AXI.related(top, el) else { return nil }
+            return f
+        }
+        /// Goes on until what was asked for is so: a thing says a value or has a size, comes into sight or leaves it, the
+        /// app ticks, or there is no more to get. It looks the whole way, slows as it gets near, brakes, lets the thing
+        /// come to rest and looks again: what it reports is how things are, not what it meant to do.
+        func pursue(_ g: [String: Any], _ c: Carrier) -> String? {
+            let q = g["q"] as? String ?? "", attr = g["attr"] as? String ?? "value", op = g["op"] as? String ?? "", goal = g["val"] as? String ?? "", seen = g["seen"] as? String
+            let tEnd = min(limit, now() + ((g["ms"] as? NSNumber).map { max(0.2, $0.doubleValue / 1000) } ?? 12)), t0 = now()
+            func number(_ s: String) -> Double? { Double(s) ?? Double(s.prefix { "0123456789.-".contains($0) }) }
+            func far(_ s: Double) -> String { "\(Int(abs(s).rounded()))pt \(s < 0 ? "back" : "on")" }
+            /// Keeps going at `pace(…)` until `hit`, looked for every `each` seconds; then brakes. "" = there.
+            func cruise(_ pace: Double, _ each: Double, slow: (() -> Double)? = nil, _ hit: () -> Bool) -> String {
+                var last = 0.0, got = false, wall = false
+                c.go(pace)
+                let r = watch(max(0.05, tEnd - now())) {
+                    if c.room() < 2 { wall = true; return true }
+                    if now() - last >= each { last = now(); if hit() { got = true; return true }; if let slow { c.go(slow()) } }
+                    return false
+                }
+                c.halt()
+                if came != nil { return r ?? "something came up" }
+                return got ? "" : wall ? "edge" : r?.hasPrefix("it did not") == true || now() >= tEnd ? "time" : r ?? "time"
+            }
+            func why(_ r: String, _ still: String) -> String {
+                r == "edge" ? "\(still), and \(c.edge) after \(far(c.at()))" : r == "time" ? "\(still) after \(far(c.at())), \(String(format: "%.1f", now() - t0))s" : r
+            }
+
+            // ---- until the app ticks under the fingers
+            if let n = (g["tick"] as? NSNumber)?.intValue {
+                guard ticksPath != nil else { return "ticks cannot be felt here: they are heard by the probe inside the app, which is not in it" }
+                locked { feel() }
+                let from = locked { ticks.count }
+                let r = cruise(min(c.top, 240), 0.008) { locked { feel(); return ticks.count - from >= n } }
+                let felt = locked { ticks.count - from }
+                if came != nil { return r }
+                guard r == "" else { return why(r, felt == 0 ? "it did not tick" : "it ticked \(felt)× of \(n)") }
+                let s = c.was(locked { ticks[from + n - 1] })
+                reached = "\(n == 1 ? "it ticked" : "tick \(n) came") \(far(s)); \(c.what) stopped \(Int(abs(c.at() - s).rounded()))pt past it"
+                return nil
+            }
+            // ---- until it gives no more: what the screen does for a point of travel has all but gone
+            if g["end"] != nil {
+                guard livePath != nil else { return "there is no recording to see by" }
+                let quiet = locked { pSight.filter { $0.t > t0 - 0.7 && $0.t <= t0 } }, own = quiet.isEmpty ? 0 : quiet.reduce(0) { $0 + $1.sum } / 0.7
+                var hist: [(t: Double, s: Double)] = [], best = 0.0, good = 0.0, all = 0.0, over = false
+                func along(_ t: Double) -> Double { hist.last { $0.t <= t }?.s ?? 0 }
+                let r = cruise(min(c.top, 380), 0.03) {
+                    hist.append((now(), c.at()))
+                    let (t, gave) = locked { () -> (Double, Double) in
+                        let t = pSight.last?.t ?? 0
+                        return (t, pSight.reversed().prefix { $0.t > t - 0.3 && $0.t > t0 }.reduce(0) { $0 + $1.sum } - own * 0.3)
+                    }
+                    let d = along(t - 0.07) - along(t - 0.37)
+                    guard d >= 20 else { return false }
+                    all = max(all, gave)
+                    let rate = max(0, gave) / d
+                    if rate > best { best = rate }
+                    if rate >= 0.3 * best { good = along(t - 0.07) }
+                    if all < 0.004 { return c.at() >= 160 }
+                    over = rate < 0.12 * best && c.at() - good >= 60
+                    return over
+                }
+                if came != nil { return r }
+                if r == "", !over { return "nothing follows \(c.what) here: the screen did not change in \(far(c.at()))" }
+                guard r == "" else { return why(r, "it still gave") }
+                reached = "it gives no more from about \(far(good)); \(c.what) went \(far(c.at()))"
+                return nil
+            }
+            // ---- until a thing is in sight, or out of it
+            if op.isEmpty {
+                var el = named(g, anywhere: true), hadIt = el.flatMap(touchable) != nil, lastFind = now()
+                let gone = g["gone"] != nil, name = el.map(AXI.summary) ?? "\"\(q)\""
+                if gone != hadIt { reached = gone ? "\(name) was not in sight to begin with" : "\(name) was in sight already"; return nil }
+                func look() -> Bool {
+                    if el == nil || Win.frameOf(el!) == nil, now() - lastFind > 0.12 { el = named(g, anywhere: true); lastFind = now() }
+                    hadIt = el.flatMap(touchable) != nil
+                    return hadIt != gone
+                }
+                let r = cruise(min(c.top, 340), 0.05, look)
+                if came != nil { return r }
+                guard r == "" else { return why(r, "\(name) \(gone ? "is still in sight" : "did not come into sight")") }
+                let s = c.at()
+                _ = wait(0.25) { false }
+                reached = "\(el.map(AXI.summary) ?? name) \(gone ? "went out of sight" : "came into sight") \(far(s))\(look() ? "" : gone ? ", and is back now that \(c.what) stopped" : ", and is gone again now that \(c.what) stopped")"
+                return nil
+            }
+            // ---- until a thing says it, or is that large
+            var el: AXUIElement? = nil, name = seen == "a" ? "what hangs from the top edge" : "all that changed on screen"
+            if seen == nil {
+                guard let hit = AXI.pick(AXI.sight(pid: targetPid, bounds: bounds ?? .infinite), q: q, role: g["role"] as? String, id: (g["id"] as? Bool) == true) else { return "there is no thing called \"\(q)\" in sight to go by" }
+                el = hit.el; name = AXI.short(hit.node).components(separatedBy: " \"").first.map { "\($0) \"\(q)\"" } ?? q
+            } else if livePath == nil { return "there is no recording to see by" }
+            func side(_ f: CGRect) -> String { String(AXI.r1(["x": f.minX, "y": f.minY, "w": f.width, "h": f.height][attr] ?? 0)) }
+            let says: () -> String = { [self] in
+                if let seen { readLive(); return side(locked { seen == "a" ? seenA : seenE } ?? .zero) }
+                if attr == "value" { return AXI.text(AXI.raw(el!, kAXValueAttribute), max: 80) ?? "" }
+                return Win.frameOf(el!).map(side) ?? ""
+            }
+            let each = seen == nil ? 0.012 : 0.045
+            /// What it says once it has stopped changing: the app answers a moment after the hand, a spring later still.
+            func settled(_ most: Double = 0.9) -> String {
+                var last = says(), since = now(), end = now() + most
+                if now() > tEnd { end = now() + 0.1 }
+                while now() - since < (seen == nil ? 0.05 : 0.14), now() < end { usleep(seen == nil ? 12000 : 45000); let v = says(); if v != last { last = v; since = now() } }
+                return last
+            }
+            let want = number(goal), v0 = settled()
+            // "Slider "Volume"" says; "the height of Group "Notch"" is.
+            if attr != "value" { name = "the \(["x": "left edge", "y": "top edge", "w": "width", "h": "height"][attr] ?? attr) of \(name)" }
+            let verb = attr == "value" ? "says" : "is"
+            mind = (name, says)
+            func holds(_ s: String) -> Bool {
+                guard let v = number(s), let want else { return s.lowercased() == goal.lowercased() }
+                switch op { case ">=": return v >= want; case "<=": return v <= want; case ">": return v > want; case "<": return v < want; default: return abs(v - want) <= 1e-9 }
+            }
+            func told(_ v: String) { reached = "\(name) \(verb) \(v) (from \(v0)), \(c.what) \(far(c.at()))\(c.strokes() > 1 ? " in \(c.strokes()) strokes" : "")" }
+            if holds(v0) { told(v0); return nil }
+            if op != "=" || want == nil {
+                for round in 0..<4 {
+                    var v = says(), hist = [(s: c.at(), v: number(v), t: now())], moved = c.at(), gave = v
+                    let r = cruise(round == 0 ? min(c.top, 520) : 90, each, slow: { [self] in
+                        // What it has given lately for a point says how much further it is: slower as that runs out.
+                        guard round == 0, let want, let y = number(v), let a = hist.last(where: { $0.s <= c.at() - 25 }), let y0 = a.v, abs(y - y0) > 1e-9 else { return round == 0 ? min(c.top, 520) : 90 }
+                        // What is seen now is what the fingers did a moment ago; the rest is on its way already.
+                        let late = seen == nil ? 0.05 : 0.12, then = hist.last { $0.t <= now() - late }?.s ?? 0
+                        let left = (want - y) / ((y - y0) / (c.at() - a.s)) - (c.at() - then)
+                        return min(c.top, 520, max(70, left * 6))
+                    }) {
+                        v = says(); hist.append((c.at(), number(v), now()))
+                        if v != gave { gave = v; moved = c.at() }
+                        return holds(v) || abs(c.at() - moved) > c.dead
+                    }
+                    if came != nil { told(says()); return r }
+                    let s = settled()
+                    if holds(s) { told(s); return nil }
+                    if r == "", !holds(v) { return "\(name) \(s == v0 ? "does not follow: it still \(verb) \(s)" : "stops at \(s): it no longer follows") after \(far(c.at()))" }
+                    // It was there and fell back when the pull stopped: a little further, slowly.
+                    if r == "" { continue }
+                    if r == "edge", let again = c.again { if let no = again({ settled() }) { return no }; continue }
+                    return why(r, "\(name) \(verb) \(s)")
+                }
+                return "\(name) \(verb) \(says()) at rest: it does not stay \(op) \(goal)"
+            }
+            // An exact value: a little to see what it gives, then the rest by that, then corrections, until it is as close
+            // as a point allows. A thing that goes in steps (a row, a detent) is brought to the middle of its step: let go
+            // at the edge of one, it may fall to the next.
+            var at = 0.0, v = number(v0) ?? 0, gain = 0.0, hop = c.first, dead = 0.0, best = Double.infinity
+            // Where it went from one value to another, and how unsure that place is: it is seen a little late, which is
+            // nothing for fingers that creep and a good part of a step for fingers that run.
+            // A thing at rest stands in the middle of its step, so the place it sets off from is known too (`by` 0).
+            var shown = v, edges: [(s: Double, mid: Double, by: Double, off: Double)] = [(0, v, 0, 4)]
+            func turn(_ y: Double, _ t: Double) {
+                guard abs(y - shown) > 1e-9 else { return }
+                let s = c.was(t), pace = abs(s - c.was(t - 0.03)) / 0.03
+                edges.append((s, (shown + y) / 2, abs(y - shown), 1.5 + pace * 0.025)); shown = y
+            }
+            /// Where the middle of the wanted step is, and how wide the steps are: the straight line through the edges seen
+            /// so far, the sure ones weighing more.
+            func middle() -> (s: Double, w: Double)? {
+                guard let want, let unit = edges.map(\.by).filter({ $0 > 0 }).min() else { return nil }
+                var W = 0.0, X = 0.0, Y = 0.0, XX = 0.0, XY = 0.0
+                for e in edges { let w = 1 / (e.off * e.off), x = e.mid / unit; W += w; X += w * x; Y += w * e.s; XX += w * x * x; XY += w * x * e.s }
+                let d = W * XX - X * X
+                guard edges.count > 1, d > 1e-9 * W * W else { return nil }
+                let w = (W * XY - X * Y) / d, from = (Y - w * X) / W
+                return abs(w) >= 8 && abs(w) < 200 ? (from + w * want / unit, abs(w)) : nil
+            }
+            for _ in 0..<26 {
+                if now() > tEnd { break }
+                if hop > 0, c.room() < hop {
+                    hop = c.room()
+                    if hop < 2 {
+                        guard let again = c.again else { return "\(name) \(verb) \(says()): \(c.edge)" }
+                        if let no = again({ settled() }) { return no }
+                        at = c.at(); v = number(settled()) ?? v; shown = v; edges = [(at, v, 0, 4)]; hop = gain == 0 ? c.first : (want! - v) / gain
+                        continue
+                    }
+                }
+                if let r = c.hop(hop, max(0.1, tEnd - now()), { [self] in turn(number(says()) ?? shown, now() - 0.012) }) { c.halt(); return r }
+                let s = settled(), nv = number(s) ?? v, now0 = c.at(), step = now0 - at
+                turn(nv, now())
+                let mid = middle()
+                if let want, abs(nv - want) <= max(1e-6, 0.55 * abs(gain)) || (want == want.rounded() && nv.rounded() == want && abs(nv - want) <= 0.5 && abs(gain) >= 0.2) {
+                    if let mid, abs(mid.s - now0) > mid.w * 0.12, abs(mid.s - now0) < mid.w {
+                        if let r = c.hop(mid.s - now0, 1, {}), came != nil { return r }
+                        if number(settled()) != nv { _ = c.hop(now0 - mid.s, 1, {}) }
+                    }
+                    told(settled()); return nil
+                }
+                if abs(nv - v) > 1e-9, abs(step) > 0.5 { gain = (nv - v) / step; dead = 0 } else { dead += abs(step) }
+                // In steps the last one says little by itself: all of the way so far does.
+                if let v00 = number(v0), abs(gain) < 0.2, gain != 0, nv == nv.rounded(), v00 == v00.rounded(), abs(now0) > 30, abs(nv - v00) >= 1 { gain = (nv - v00) / now0 }
+                if abs(step) < 0.5, abs(hop) >= 1 { return "\(name) \(verb) \(s): \(c.edge)" }
+                if gain == 0, dead >= c.dead { return "\(name) does not follow: it still \(verb) \(s) after \(far(now0))" }
+                if gain != 0, dead >= max(40, c.dead * 0.75) { return "\(name) stops at \(s): it no longer follows" }
+                at = now0; v = nv
+                let left = mid.map { $0.s - now0 }.flatMap { abs($0) >= 3 ? $0 : nil } ?? (gain == 0 ? 24 : ((want ?? v) - v) / gain)
+                if gain != 0, abs(left) < 0.6 || abs(abs(left) - best) < 0.05 && abs(left) < 2 { told(s); return nil } // the nearest it goes
+                best = min(best, abs(left)); hop = max(-600, min(600, left))
+                // Several steps off, the first reach stops a little short of the middle, as people's do: what is left is
+                // a small move on, not one back over a step already passed.
+                if let mid, abs(hop) > 2 * mid.w { hop -= 0.3 * mid.w * (hop < 0 ? -1 : 1) }
+            }
+            return "\(name) \(verb) \(says()), not \(goal): it could not be brought there"
+        }
+        /// The hand with the button down, as what carries a goal.
+        func byHand(_ d: CGVector) -> Carrier {
+            let start = here(), pace0 = locked { speed }
+            func at() -> Double { let h = here(); return (h.x - start.x) * d.dx + (h.y - start.y) * d.dy }
+            func room() -> Double {
+                guard let b = bounds else { return 1e9 }
+                let h = here(), x = d.dx > 0.01 ? (b.maxX - 2 - h.x) / d.dx : d.dx < -0.01 ? (h.x - b.minX - 2) / -d.dx : 1e9, y = d.dy > 0.01 ? (b.maxY - 2 - h.y) / d.dy : d.dy < -0.01 ? (h.y - b.minY - 2) / -d.dy : 1e9
+                return max(0, min(x, y))
+            }
+            return Carrier(what: "the hand", edge: "the hand is at the window's edge", top: pace0, dead: 80, first: 12, at: at, was: { _ in at() }, room: room,
+                go: { [self] v in locked { speed = v }; if case .heading = locked({ aim }) {} else { set(.heading(d)) } },
+                hop: { [self] x, most, see in
+                    let from = here(), t = inside(CGPoint(x: from.x + d.dx * x, y: from.y + d.dy * x))
+                    set(.point(t, stop: true))
+                    return watch(max(0.1, min(most, abs(x) / max(20, pace0) * 4 + 2))) { see(); return locked { arrived } }
+                },
+                halt: { [self] in halt(); locked { speed = pace0 } }, strokes: { 1 }, again: nil)
+        }
+        /// Two fingers on the trackpad as what carries a goal. They land with the first of it and stay down after it. A
+        /// trackpad ends, and then they come up at rest and land again, as long as the thing keeps what it was given.
+        func byFingers(_ way: CGVector) -> Carrier {
+            let sg = Hand.natural ? 1.0 : -1.0, d = CGVector(dx: way.dx * sg, dy: way.dy * sg), pace0 = locked { speed }
+            func along(_ p: CGPoint) -> Double { Double(p.x * d.dx + p.y * d.dy) }
+            var base = 0.0, from = locked { scrollOpen ? along(fNow) : 0 }, n = 1
+            func at() -> Double { locked { base + (scrollOpen ? along(fNow) - from : 0) } }
+            /// The fingers stop whatever they kept doing: this is all they do now.
+            func only() { join(now()); mAmpT = 0; mRoamT = 0; pOn = false; pUp = false; fLift = false; fDeadman = .infinity; fCoasted = false }
+            return Carrier(what: "the fingers", edge: "the fingers are at the trackpad's edge", top: pace0, dead: 130, first: 18, at: at,
+                was: { [self] t in locked { base + along(fingersAt(t)) - from } }, room: { [self] in locked { padRoom(d) } },
+                go: { [self] v in locked { if !vOn { only() }; vVT = CGVector(dx: d.dx * v, dy: d.dy * v); vOn = true } },
+                hop: { [self] x, most, see in
+                    let dur = max(0.12, 150 / max(20, pace0) * pow(abs(x) / 100, 0.65) * Double.random(in: 0.9...1.15))
+                    locked { only(); fPath = [.zero, CGPoint(x: d.dx * x, y: d.dy * x)]; fEven = false; fFlick = false; fT0 = now(); fDur = dur; fActive = true }
+                    var last = 0.0
+                    return watch(min(most, dur + 0.5)) { if now() - last > 0.012 { last = now(); see() }; return locked { !fActive } }
+                },
+                halt: { [self] in locked { vVT = .zero }; _ = wait(0.5) { locked { !vOn } } }, strokes: { n },
+                again: { [self] settled in
+                    // Up at rest, so that nothing coasts, and down again a moment later.
+                    _ = wait(0.3) { locked { !trembling } }
+                    let before = settled(), end = at()
+                    base = end; from = 0
+                    locked { fLift = true }
+                    _ = wait(0.15) { locked { !scrollOpen } }
+                    usleep(170_000)
+                    let after = settled()
+                    if let b = Double(before), let a = Double(after), abs(a - b) > max(1.01, abs(b) * 0.12) { return "one touch is as far as it goes: \(before) at the trackpad's edge, \(Int(end))pt on, and \(after) once let go" }
+                    n += 1
+                    return nil
+                })
+        }
+        /// Scrolls until a thing is in sight (it can be touched where it is), and a little further so it is not at the edge.
+        func scrollTo(_ way: CGVector, _ g: [String: Any]) -> String? {
+            let q = g["q"] as? String ?? "", p = here(), rate = max(500, min(2600, speed * 1.8))
+            func find() -> AXUIElement? { named(g, anywhere: true) }
+            var el = find(), sent = 0.0, lastMoved = 0.0, lastF = el.flatMap(Win.frameOf), open = false, acc = CGVector.zero, more = 0.0, t = now(), lastLook = 0.0, lastFind = now(), why: String? = nil, worse = 0, slow = 1.0
+            if let el, touchable(el) != nil { reached = "\(AXI.summary(el)) was in sight already"; return nil }
+            let t1 = t, tEnd = min(limit, t + ((g["ms"] as? NSNumber).map { $0.doubleValue / 1000 } ?? 12))
+            func far(_ f: CGRect) -> Double { abs((f.midX - p.x) * abs(way.dx)) + abs((f.midY - p.y) * abs(way.dy)) }
+            postScroll(1, 0, 0, 0, at: p); open = true; usleep(8000)
+            while true {
+                if locked({ taken }) { why = "the user took their input back (Esc ×6)"; break }
+                if let b = locked({ blind }) { why = "the eye went blind: \(b)"; break }
+                if let s = locked({ stranger(busy: true) }) { came = s; why = "something came up"; break }
+                let n = now(), dt = min(0.05, n - t); t = n
+                let v = rate * min(1, (n - t1) / 0.18) * (more > 0 ? 0.45 : slow), step = v * dt
+                sent += step
+                acc.dx += way.dx * step; acc.dy += way.dy * step
+                let ix = Int32(acc.dx.rounded(.towardZero)), iy = Int32(acc.dy.rounded(.towardZero))
+                acc.dx -= Double(ix); acc.dy -= Double(iy)
+                if ix != 0 || iy != 0 { postScroll(2, 0, iy, ix, at: p) }
+                if more > 0 { more -= step; if more <= 0 { break } }
+                else if n - lastLook > 0.045 {
+                    lastLook = n
+                    if el == nil, n - lastFind > 0.15 { el = find(); lastFind = now() }
+                    if let e = el {
+                        if let f = touchable(e) { more = max(1, (way.dy != 0 ? f.height : f.width) * 1.5); continue }
+                        let f = Win.frameOf(e)
+                        if f == nil { el = nil } else if let f, let l = lastF {
+                            if abs(f.midX - l.midX) + abs(f.midY - l.midY) > 0.5 { lastMoved = sent; worse = far(f) > far(l) + 1 ? worse + 1 : 0 }
+                            if worse >= 4 { why = "\(AXI.summary(e)) is the other way: it goes further off"; break }
+                        }
+                        lastF = f
+                        // It is seen coming: slower as it gets near, or it would be past before it is looked at.
+                        if let f, let b = bounds { let out = max(0, far(f) - (way.dy != 0 ? b.height : b.width) * 0.2); slow = max(0.25, min(1, out * 5 / rate)) }
+                    }
+                    if locked({ screenMoving }), el == nil { lastMoved = sent }
+                    if sent - lastMoved > max(260, rate * 0.4) { why = lastMoved == 0 ? "nothing moves here: \(Int(sent))px were scrolled and \(q) is not in sight" : "it is at its end after \(Int(lastMoved))px and \(q) is not in sight"; break }
+                }
+                if n > tEnd { why = "\(q) did not come into sight in \(Int(sent))px"; break }
+                usleep(8000)
+            }
+            if open { postScroll(4, 0, 0, 0, at: p) }
+            if why == nil, let e = el { reached = "\(AXI.summary(e)) came into sight after \(Int(sent))px" }
+            return why
         }
 
+        /// Nothing changed on screen since then but what changes by itself (lock held).
+        func unmoved(since from: Double) -> Bool {
+            let own = pSight.filter { $0.t > from - 0.7 && $0.t <= from }.reduce(0) { $0 + $1.sum } / 0.7
+            let seen = pSight.filter { $0.t > from }
+            return seen.reduce(0) { $0 + $1.sum } - own * ((seen.last?.t ?? from) - from) * 1.5 < 0.002
+        }
+        /// What the goal of this very touch says now.
+        func minded() -> String? { mindTouch == locked({ fTouch }) ? mind?.says() : nil }
+        /// The fingers are off: what the thing does now is its own. Watched until it is at rest, and what the last goal
+        /// went by is read again, because where it ends up is what the touch came to.
+        func letGo(_ i: Int, _ wall0: Double, was: String?) -> String? {
+            guard livePath != nil else { return nil }
+            var still = now() + 0.1
+            let r = watch(1.8) { if locked({ screenMoving || momOn }) { still = now() }; return now() - still > 0.12 }
+            if came != nil { return r }
+            if let mind, let was {
+                let v = mind.says()
+                mark(i, "after", wall0, v == was ? "\(mind.name) \(mind.name.hasPrefix("the ") ? "is still" : "still says") \(v)" : "\(mind.name) went from \(was) to \(v)")
+            }
+            return nil
+        }
         var skip = 0
         loop: for (i, m) in moves.enumerated() {
             if locked({ taken }) { stopped = "the user took their input back (Esc ×6)"; break loop }
@@ -2855,15 +3637,17 @@ final class Hand {
             if let b = locked({ blind }) { stopped = "the eye went blind: \(b)"; break }
             if now() > limit { stopped = "the wing ran out of time"; break }
             // Two fingers resting on the trackpad stay there through waits; anything else the hand does lifts them.
-            if !["fingers", "scroll", "lift", "rest", "settle", "speed"].contains(k), locked({ scrollOpen }) {
+            if !["fingers", "scroll", "lift", "rest", "settle", "speed"].contains(k), locked({ scrollOpen || fMay }) {
                 locked { fLift = true }
                 _ = wait(0.1) { locked { !scrollOpen } }
                 mark(i, "lift", wall0, "the fingers came off for \(k)")
             }
+            // What came up since whoever steers last heard of the app, and is not what they are asking for by name.
+            if ["to", "dir", "tap", "down", "scroll", "fingers"].contains(k), let why = clear() { stopped = why; break loop }
             switch k {
             case "speed": locked { speed = max(20, min(4000, f("v", 700))) }
             case "to":
-                thing = nil
+                thing = nil; late = nil
                 if let why = fly(to: CGPoint(x: f("x", here().x), y: f("y", here().y)), stop: stopsAfter(i)) { stopped = why; break loop }
             case "dir":
                 thing = nil
@@ -2872,49 +3656,79 @@ final class Hand {
                 if let dist = (m["dist"] as? NSNumber)?.doubleValue {
                     let p = here()
                     if let why = fly(to: CGPoint(x: p.x + d.dx * dist, y: p.y + d.dy * dist), stop: stopsAfter(i)) { stopped = why; break loop }
+                } else if let g = m["goal"] as? [String: Any] {
+                    if let why = pursue(g, byHand(d)) { stopped = why; break loop }
+                    mark(i, "goal", wall0, reached)
                 } else { set(.heading(d)) }
             case "thing":
                 guard let b = bounds, targetPid != 0 else { stopped = "no app to look for things in"; break loop }
                 let q = m["q"] as? String ?? ""
-                let all = AXI.sight(pid: targetPid, bounds: b)
-                guard let hit = AXI.pick(all, q: q, role: m["role"] as? String, id: (m["id"] as? Bool) == true) else {
-                    stopped = "there is no \(m["role"] as? String ?? "thing") called \"\(q)\" in sight"
-                    var seenNames = Set<String>()
-                    inSight = all.filter { AXI.pressable.contains($0.node["role"] as? String ?? "") }.map { AXI.short($0.node) }
-                        .filter { seenNames.insert($0).inserted }.prefix(40).map { $0 }
+                let r = reach(q, role: m["role"] as? String, id: (m["id"] as? Bool) == true, bounds: b,
+                              patience: min(f("patience_ms", 1500) / 1000, max(0, limit - now()))) {
+                    if locked({ taken }) { return "the user took their input back (Esc ×6)" }
+                    if let b = locked({ blind }) { return "the eye went blind: \(b)" }
+                    // Something else came instead of what is being looked for: no use in waiting on. (A moment, for the thing may be in it.)
+                    if let s = locked({ stranger(busy: !buttons.all.isEmpty) }), now() - s.t > 0.35 { came = s; return "something came up" }
+                    return nil
+                }
+                guard case .found(let el, let name, var fr0, let ties, let exact, let waited) = r else {
+                    if case .not(let why, let there) = r { stopped = why; inSight = there }
                     break loop
                 }
-                thing = hit.el; thingName = AXI.short(hit.node)
-                guard var fr0 = AXI.frame(AXI.many(hit.el, [kAXPositionAttribute, kAXSizeAttribute])) else { stopped = "\(thingName) has no place on screen"; break loop }
-                // Reaching for it is looking at it: if something else would take the touch there, the hand does not go.
+                thing = el; thingName = name; late = nil; place = nil
+                // A name that only partly fits ("Save" in "Nothing was saved.") is not somebody naming what came.
+                lookAtWindows(); if exact { meet(el) }
+                if let why = clear() { stopped = why; break loop }
+                if waited > 0.25 { mark(i, "note", wall0, String(format: "waited %.0fms for \(name) to be there", waited * 1000)) }
+                if !exact, (m["id"] as? Bool) != true { mark(i, "note", wall0, "nothing is called exactly \"\(q)\": went to \(name)") }
                 let c0 = inside(CGPoint(x: fr0.midX, y: fr0.midY))
-                // (An app asked for the first time can take longer than the hit-test's patience: ask again before believing "nothing".)
-                var top = AXI.hit(c0)
-                for _ in 0..<3 where top == nil { usleep(80000); top = AXI.hit(c0) }
-                if let top, !AXI.related(top, hit.el) {
-                    stopped = "\(thingName) is there but not in sight: \(describe(top).label) is over it at \(Int(c0.x)),\(Int(c0.y))"; break loop
-                }
                 let stop = stopsAfter(i)
                 let from = here()
                 set(.point(c0, stop: stop))
-                var lastLook = now(), gone = false
-                let why = wait(hypot(c0.x - from.x, c0.y - from.y) / max(20, speed) * 4 + 3) {
+                var lastLook = now(), gone = false, setOff = now(), coveredAt = 0.0
+                /// It is not where the hand was going any more: would a person still have landed there, and on what?
+                func missed(_ how: String, _ old: CGRect, _ nowAt: CGRect?, _ top: AXUIElement?) {
+                    let h = here(), c = inside(CGPoint(x: old.midX, y: old.midY)), away = hypot(c.x - h.x, c.y - h.y), in0 = landing(away, within: max(2, min(old.width, old.height) / 2))
+                    if let l = late, l.landIn <= in0 { return } // the one that came latest is the one that counts
+                    let d = describe(top)
+                    late = Late(wasLabel: name, wasFrame: old, wasFor: now() - setOff, how: how, nowAt: nowAt, cameLabel: d.label, cameFrame: d.frame, landIn: in0, away: away, v: locked { hypot(vel.dx, vel.dy) }, t: now())
+                }
+                let why = watch(hypot(c0.x - from.x, c0.y - from.y) / max(20, speed) * 4 + 3) {
                     if now() - lastLook > 0.03 {
                         lastLook = now()
                         // It may be moving (a list scrolling, a view animating in): keep the eyes on it, steer to where it is NOW.
-                        if let fn = AXI.frame(AXI.many(hit.el, [kAXPositionAttribute, kAXSizeAttribute])) {
+                        if let fn = AXI.frame(AXI.many(el, [kAXPositionAttribute, kAXSizeAttribute])) {
+                            // …and on the place itself: something may slide over it while it stays where it is.
+                            let c = inside(CGPoint(x: fn.midX, y: fn.midY)), top = AXI.hit(c)
+                            if let top, !AXI.related(top, el) {
+                                if coveredAt == 0 { coveredAt = now(); missed("covered", fn, nil, top) }
+                                if now() - coveredAt > 0.206 { return true } // long enough for anyone to see it
+                            } else {
+                                // Something flickered over it and is gone again: nobody would have pressed that.
+                                if coveredAt > 0, late?.how == "covered" { late = nil }
+                                coveredAt = 0
+                            }
+                            if !fr0.contains(c) {
+                                let was = inside(CGPoint(x: fr0.midX, y: fr0.midY)), there = AXI.hit(was)
+                                if there.map({ !AXI.related($0, el) }) ?? true { missed("moved", fr0, fn, there) }
+                                setOff = now()
+                            }
                             if abs(fn.midX - fr0.midX) + abs(fn.midY - fr0.midY) > 0.5 {
                                 fr0 = fn
                                 let q = inside(CGPoint(x: fn.midX, y: fn.midY))
                                 locked { if !arrived { aim = .point(q, stop: stop) } }
                             }
-                        } else { gone = true; return true }
+                        } else if AXI.isGone(el) { gone = true; missed("gone", fr0, nil, AXI.hit(inside(CGPoint(x: fr0.midX, y: fr0.midY)))); return true }
                     }
                     return locked { arrived }
                 }
-                if gone { halt(); stopped = "\(thingName) went away while the hand was on its way"; break loop }
+                landedT = now()
+                // It may have gone because of what came: that is what there is to tell.
+                if gone, let why = clear() { locked { aim = .rest }; halt(); stopped = why; break loop }
+                if gone { locked { aim = .rest }; halt(); stopped = "\(thingName) went away while the hand was on its way"; break loop }
+                if came == nil, coveredAt > 0, now() - coveredAt > 0.206 { locked { aim = .rest }; halt(); stopped = "\(thingName) got covered by \(late?.cameLabel ?? "something") while the hand was on its way"; break loop }
                 if let why { stopped = why; break loop }
-                if hit.ties > 1 { mark(i, "note", wall0, "\(hit.ties) things answer to \"\(q)\"; went to \(thingName) at [\(Int(fr0.minX)),\(Int(fr0.minY)) \(Int(fr0.width))×\(Int(fr0.height))] (say Role:\"name\" or #identifier to choose)") }
+                if ties > 1 { mark(i, "note", wall0, "\(ties) things answer to \"\(q)\"; went to \(thingName) at [\(Int(fr0.minX)),\(Int(fr0.minY)) \(Int(fr0.width))×\(Int(fr0.height))] (say Role:\"name\" or #identifier to choose)") }
             case "rest":
                 if let why = wait(f("ms", 200) / 1000 + 0.01, { false }), !why.hasPrefix("it did not") { stopped = why; break loop }
             case "halt": halt()
@@ -2933,12 +3747,24 @@ final class Hand {
                 // The finger presses what is under it. If it reached for a thing, that thing has to be what is there.
                 if let t = thing {
                     guard let top = AXI.hit(p) else { stopped = "nothing under the hand at \(Int(p.x)),\(Int(p.y)) to press"; break loop }
-                    if !AXI.related(top, t) { stopped = "did not press: under the hand is \(describe(top).label), not \(thingName)"; break loop }
-                }
+                    if !AXI.related(top, t) {
+                        // It was right until the hand was on it: the change came in the last moment.
+                        if late == nil || late!.t < landedT {
+                            let d = describe(top), nf = Win.frameOf(t)
+                            late = Late(wasLabel: thingName, wasFrame: nil, wasFor: now() - landedT, how: nf == nil ? "gone" : nf!.contains(p) ? "covered" : "moved", nowAt: nf, cameLabel: d.label, cameFrame: d.frame, landIn: 0, away: 0, v: 0, t: now())
+                        }
+                        stopped = "did not press: under the hand is \(describe(top).label), not \(thingName)"; break loop
+                    }
+                } else if let l = late { stopped = "did not press: at \(Int(p.x)),\(Int(p.y)) is \(l.cameLabel) now, not \(l.wasLabel), which was there as the hand set off"; break loop }
                 if let why = pressAllowed(p) { stopped = why; break loop }
                 let b = m["button"] as? String ?? "left"
                 let right = b == "right"
-                let what = describe(AXI.hit(p)).label
+                let (what, refuse) = aboutToPress(thing ?? AXI.hit(p))
+                if let refuse { stopped = refuse; break loop }
+                downT = now()
+                // Pressed right, by a hand that looks until the last moment. Told when a person would not have been.
+                if var l = late?.row { l["i"] = i; l["pressed"] = true; lates.append(l); late = nil }
+                if let cur = Hand.cursorName() { mark(i, "cursor", wall0, cur) }
                 if k == "down" {
                     post(CGEvent(mouseEventSource: src, mouseType: right ? .rightMouseDown : .leftMouseDown, mouseCursorPosition: p, mouseButton: right ? .right : .left))
                     buttons.insert(b)
@@ -2968,6 +3794,32 @@ final class Hand {
                 halt()
                 let p = here()
                 if !locked({ scrollOpen }), let why = scrollAllowed(p) { stopped = why; break loop }
+                let from = now()
+                if k == "scroll", let g = m["goal"] as? [String: Any] {
+                    let dx = f("dx", 0), dy = f("dy", 0), n = max(1, hypot(dx, dy))
+                    if let why = scrollTo(CGVector(dx: dx / n, dy: dy / n), g) { stopped = why; break loop }
+                    mark(i, "goal", wall0, reached)
+                    break
+                }
+                if k == "fingers", let g = m["goal"] as? [String: Any] {
+                    let deg = f("deg", 90) * .pi / 180
+                    mind = nil
+                    let why = pursue(g, byFingers(CGVector(dx: cos(deg), dy: sin(deg))))
+                    mindTouch = locked { fTouch }
+                    mark(i, "scroll", wall0, describe(AXI.hit(p)).label); marks[marks.count - 1]["from"] = from
+                    if let why { stopped = why; break loop }
+                    mark(i, "goal", wall0, reached)
+                    break
+                }
+                if k == "fingers", m["land"] != nil {
+                    if !locked({ scrollOpen }) {
+                        locked { fLand = true; fCoasted = false; fDeadman = .infinity }
+                        _ = wait(0.1) { locked { fMay } }
+                    }
+                    mark(i, "scroll", wall0, describe(AXI.hit(p)).label)
+                    break
+                }
+                if k == "fingers", m["back"] != nil, !locked({ scrollOpen }) { stopped = "there are no fingers on the trackpad to go back"; break loop }
                 if k == "fingers", locked({ let c = fCoasted; fCoasted = false; return c }) {
                     mark(i, "note", wall0, "the fingers had lifted by themselves (no call came for hold_ms); this is a new touch")
                 }
@@ -3069,6 +3921,9 @@ final class Hand {
     return (raw, secs)
                 }
                 var (raw, wanderS) = rawOf(m)
+                // Back to where they landed: what they pulled is given back, and a lift there calls it off.
+                let back = m["back"] != nil
+                if back { raw = locked { [.zero, CGPoint(x: -fNow.x, y: -fNow.y)] } }
                 if let alongRaw { raw = alongRaw }
                 let even = wanderS > 0
                 var flick = !even && (m["flick"] as? Bool) == true
@@ -3089,13 +3944,13 @@ final class Hand {
                 var merged = 0
                 while k == "fingers", !even, !flick, alongRaw == nil, i + merged + 1 < moves.count {
                     let nx = moves[i + merged + 1]
-                    guard (nx["k"] as? String) == "fingers", nx["wander"] == nil, nx["motif"] == nil else { break }
+                    guard (nx["k"] as? String) == "fingers", !back, ["wander", "motif", "goal", "land", "back"].allSatisfy({ nx[$0] == nil }) else { break }
                     let (more, _) = rawOf(nx), o = raw.last!
                     raw += more.dropFirst().map { CGPoint(x: o.x + $0.x, y: o.y + $0.y) }
                     flick = (nx["flick"] as? Bool) == true
                     merged += 1
                 }
-                if k == "fingers", !Hand.natural, m["trace"] == nil { raw = raw.map { CGPoint(x: -$0.x, y: -$0.y) } }
+                if k == "fingers", !Hand.natural, m["trace"] == nil, !back { raw = raw.map { CGPoint(x: -$0.x, y: -$0.y) } }
                 var cum: [Double] = [0]
                 for j in 1..<raw.count { cum.append(cum[j - 1] + hypot(raw[j].x - raw[j - 1].x, raw[j].y - raw[j - 1].y)) }
                 let total = cum.last!
@@ -3140,7 +3995,9 @@ final class Hand {
                 // quite the same time. "scroll" stays exact and repeatable.
                 let human = 150 / pace * pow(total / 100, 0.65) * Double.random(in: 0.85...1.2)
                 let asked = alongRaw == nil ? nil : (m["ms"] as? NSNumber).map { max(0.1, $0.doubleValue / 1000) }
-                let dur = asked ?? (even ? wanderS : k == "scroll" ? max(0.08, 1.5 * total / pace) : flick ? max(0.07, human * 0.8) : max(0.12, human))
+                // `flick 900`: it leaves at that speed, which is twice the mean of a stroke that only eases in.
+                let leave = flick ? ((moves[i + merged]["leave"] as? NSNumber) ?? (m["leave"] as? NSNumber))?.doubleValue : nil
+                let dur = asked ?? leave.map { min(1.5, max(0.03, 2 * total / max(20, $0))) } ?? (even ? wanderS : k == "scroll" ? max(0.08, 1.5 * total / pace) : flick ? max(0.07, human * 0.8) : max(0.12, human))
                 let a = path[path.count - 2], b = path[path.count - 1], seg = max(0.001, hypot(b.x - a.x, b.y - a.y))
                 let endVel = CGVector(dx: (b.x - a.x) / seg * 2 * total / dur, dy: (b.y - a.y) / seg * 2 * total / dur)
                 // A stroke by itself is all the fingers do (what they kept doing dies away); one that carries a wave
@@ -3164,15 +4021,31 @@ final class Hand {
                 if k == "scroll" { locked { fLift = true } }
                 if k == "scroll" || flick { _ = wait(0.1) { locked { !scrollOpen } } }
                 let over = describe(AXI.hit(p)).label
-                for q in 0...merged { mark(i + q, "scroll", wall0, over) }
+                for q in 0...merged { mark(i + q, "scroll", wall0, over); marks[marks.count - 1]["from"] = from }
                 if let r { stopped = r; break loop }
                 skip = merged
+                // A stroke that nothing went along with: whatever comes next was planned for a thing that follows.
+                func nothing() -> Bool { locked { scrollOpen && !pOn && unmoved(since: fLanded) } }
+                if k == "fingers", !flick, total >= 40, livePath != nil, nothing() {
+                    // The screen is seen a moment later than it is moved.
+                    let end = now()
+                    _ = wait(0.4) { !nothing() || locked { (pSight.last?.t ?? 0) > end + 0.1 } }
+                }
+                if k == "fingers", !flick, total >= 40, livePath != nil, nothing() {
+                    done = i + 1 + merged
+                    stopped = "nothing follows the fingers here: \(Int(total))pt, and the screen did not change"; break loop
+                }
+                if flick, !(moves.indices.contains(i + merged + 1) && moves[i + merged + 1]["k"] as? String == "fingers") { if let why = letGo(i + merged, wall0, was: minded()) { stopped = why; break loop } }
             case "lift":
                 locked { pOn = false; pUp = false }
-                if locked({ scrollOpen }) {
+                if locked({ scrollOpen || fMay }) {
+                    // At rest first: how fast they leave is part of what is being decided.
+                    _ = wait(0.3) { locked { !trembling } }
+                    let was = minded()
                     locked { fLift = true }
-                    _ = wait(0.1) { locked { !scrollOpen } }
+                    _ = wait(0.1) { locked { !scrollOpen && !fMay } }
                     mark(i, "lift", wall0, describe(AXI.hit(here())).label)
+                    if !(moves.indices.contains(i + 1) && moves[i + 1]["k"] as? String == "fingers") { if let why = letGo(i, wall0, was: was) { stopped = why; break loop } }
                 } else {
                     let gone = locked { () -> Bool in let c = fCoasted; fCoasted = false; return c }
                     mark(i, "note", wall0, gone ? "the fingers had already lifted by themselves (no call came for hold_ms)" : "lift: no fingers were on the trackpad")
@@ -3192,9 +4065,11 @@ final class Hand {
             }
         }
         if stopped != nil || ending {
-            locked { pOn = false; pUp = false }
+            locked { pOn = false; pUp = false; gOn = false; mAmpT = 0; mRoamT = 0; vVT = .zero; if case .point = aim { aim = .rest } }
             halt()
-            if locked({ scrollOpen }) { locked { fActive = false; fFlick = false; fLift = true }; usleep(30_000) }
+            // To let go is to decide something (open, or not): a stop leaves the fingers where they are, and whoever
+            // steers decides. Only an end lifts them, or eyes that are shut, or a user who wants the trackpad back.
+            if ending || locked({ taken || blind != nil }), locked({ scrollOpen || fMay }) { locked { fActive = false; fFlick = false; fLift = true }; usleep(30_000) }
         }
         if ending {
             let p = here()
@@ -3205,7 +4080,7 @@ final class Hand {
         }
         // Fingers left on the trackpad stay there while the next wing is being thought of, for `coast` at most.
         let hold = ((c["hold_ms"] as? NSNumber)?.doubleValue).map { $0 / 1000 } ?? coast
-        let fingersDown: Bool = locked { if scrollOpen || (pOn && pUp) { fDeadman = now() + hold; return true }; return false }
+        let fingersDown: Bool = locked { if scrollOpen || fMay || (pOn && pUp) { fDeadman = now() + hold; return true }; return false }
         // Play has them up for a moment (or leaving: the lift is a frame away), watching: the play is not over, but
         // nothing is on the trackpad.
         let lifted: Bool = locked { pOn && pUp }
@@ -3220,7 +4095,7 @@ final class Hand {
         let p = resting ? Hand.pointer() : pos, v = vel, hitEdge = edge
         let segs = trail, lost = dropped
         trail = []; dropped = 0
-        if ending { senseUntil = 0; livePath = nil; blind = nil }
+        if ending { senseUntil = 0; livePath = nil; blind = nil; watching = false; cameList = [] }
         let dark = blind
         lock.unlock()
         var length = 0.0, samples = 0
@@ -3230,12 +4105,13 @@ final class Hand {
             tr.append(["t": s.t0, "ms": (s.t1 - s.t0) * 1000, "x0": s.from.x, "y0": s.from.y, "x1": s.to.x, "y1": s.to.y,
                        "label": s.label, "frame": Hand.fr(s.frame), "n": s.n])
         }
-        let under = describe(AXI.hit(p))
+        let below = AXI.hit(p), under = describe(below)
         let sp = hypot(v.dx, v.dy)
         var o: [String: Any] = ["ok": true, "op": "wing", "done": done, "of": moves.count, "ms": (tEnd - t0) * 1000, "t0": t0,
                                 "marks": marks, "trail": tr, "trail_dropped": lost, "path_pt": length, "samples": samples,
                                 "x": p.x, "y": p.y, "vx": v.dx, "vy": v.dy, "speed": sp, "flying": flying, "edge": hitEdge,
                                 "over": under.label, "over_frame": Hand.fr(under.frame), "held": buttons.all]
+        if let below { o["over_is"] = AXI.node(AXI.many(below, AXI.nodeAttrs), maxText: 100) }
         if fingersDown { o["fingers"] = true; o["hold_ms"] = hold * 1000; if lifted { o["lifted"] = true } }
         // The touch as it was drawn since the last reply (also while nobody was steering): points on the trackpad,
         // from where the fingers landed, in wheel pixels as `fingers.jsonl` has the user's (`natural` says which way round).
@@ -3243,13 +4119,26 @@ final class Hand {
         let ft = fTrace, fAt = fNow, fDoing = doing, fCap = gCapped, fFor = tEnd - fLanded
         let plots = pLog, playing = pOn ? Hand.moods[pMood] : nil
         fTrace = []; gCapped = false; pLog = []
+        let left = lifts, wide = CGSize(width: fHi.x - fLo.x, height: fHi.y - fLo.y)
+        lifts = []
         lock.unlock()
+        if !left.isEmpty { o["lifts"] = left }
+        if wide.width > Hand.pad.width + 1 || wide.height > Hand.pad.height + 1 { o["wide"] = [Double(wide.width), Double(wide.height)] }
         if !plots.isEmpty { o["plots"] = plots }
         if let playing { o["playing"] = playing }
         if !ft.isEmpty { o["ftrace"] = ft.map { [$0.t, $0.x, $0.y, Double($0.n)] }; o["natural"] = Hand.natural }
         if fingersDown { o["fpos"] = [Double(fAt.x), Double(fAt.y)]; o["doing"] = fDoing; o["touch_s"] = fFor; o["natural"] = Hand.natural }
         if fCap { o["capped"] = gMax }
         if let stopped { o["stopped"] = stopped }
+        // What came up and stopped it; what else came that only had to be read (a tooltip, a label); what the plan had named.
+        lock.lock()
+        if let c = came { o["surprise"] = ["n": c.n, "what": c.what, "says": c.says, "asks": c.asks, "t": c.t] }
+        let quiet = cameList.filter { $0.matters == false && !$0.what.isEmpty }
+        if !quiet.isEmpty { o["showed"] = quiet.map { [$0.what, $0.says].filter { !$0.isEmpty }.joined(separator: " ") } }
+        o["met"] = met + quiet.map(\.n)
+        lock.unlock()
+        if stopped != nil, came == nil, var l = late?.row { l["pressed"] = false; lates.append(l) }
+        if !lates.isEmpty { o["late"] = lates }
         if locked({ taken }) { o["taken"] = true }
         if let inSight { o["in_sight"] = inSight }
         if let dark { o["blind"] = dark }
@@ -3275,6 +4164,11 @@ final class Hand {
 //   {"op":"wing","moves":[…],"pid":…,"bounds":[x,y,w,h],"live":path}   one unbroken motion of many moves (see Hand)
 //   {"op":"fresh"}                                  a session begins: forget that the user took their input back
 //   {"op":"pos"}                                    current pointer position
+//   {"op":"find","q":"Save","role"?,"id"?,"pid":…,"bounds":[x,y,w,h],"patience_ms":1500}   where a thing is, waited for
+//   {"op":"look","pid":…,"bounds":[x,y,w,h]}         every window, popover, menu and named thing of the app, as rows
+//   {"op":"windows","pid":…}                       the numbers of the app's windows on screen, nothing asked of the app
+//   {"op":"came","pid":…,"known":[window numbers]}   a window that is not among those: what it is and says
+//   {"op":"pressed"}                                what became of the thing pressed last (as it was, as it is, or gone)
 //   {"op":"owner","x"?,"y"?}                         topmost window under a point {pid, owner, layer, number}
 //   {"op":"inspect","x"?,"y"?,"brief"?}              AX element under a point (everything it exposes) + its window
 //   {"op":"tree","rect"?:[x,y,w,h],"display"?,"x"?,"y"?,"process"?,"mode":"basic|full","depth"?,"max_nodes"?,"limit"?,"clip"?,"out"?}
@@ -3287,9 +4181,10 @@ func cmdInput() {
     setvbuf(stdout, nil, _IOLBF, 0)
     let src = CGEventSource(stateID: .hidSystemState)
     let buttonsDown = Buttons()
-    func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+    func pointer() -> CGPoint { Hand.pointer() }
     func send(_ e: CGEvent?) {
         guard let e else { return }
+        if Ghost.on { Ghost.take(e); return }
         e.setIntegerValueField(.eventSourceUserData, value: eyeTag)
         e.post(tap: .cghidEventTap)
     }
@@ -3352,6 +4247,22 @@ func cmdInput() {
         }
         return "REFUSED scroll at \(Int(p.x)),\(Int(p.y)): the window there belongs to \(o?["owner"] ?? "nothing") and the element to \(under), not to the session's app (pid \(want)). Move over the app first, or name the place in scroll_zones"
     }
+    /// The last look before a finger goes down: may it land here, is this the thing the step reached for ("aimed"), is
+    /// it a control that can be pressed at all. What it is stays with the hand, so the server can ask what became of it.
+    var pressWhat = ""
+    func readyToPress(_ c: [String: Any]) -> String? {
+        if let why = pressAllowed(c, at: pointer()) { return why }
+        var el = (c["ax"] as? Bool) == false || !AXIsProcessTrusted() ? nil : AXI.hit(pointer())
+        if (c["aimed"] as? Bool) == true, let t = hand.reached {
+            if let top = el, !AXI.related(top, t) { return "did not press: under the pointer is \(hand.describe(top).label), not \(hand.describe(t).label)" }
+            el = t
+        }
+        let (what, refuse) = hand.aboutToPress(el)
+        pressWhat = el == nil ? "" : what
+        if let refuse { return refuse }
+        hand.downT = hand.now()
+        return nil
+    }
     while let line = readLine() {
         guard let d = line.data(using: .utf8), let c = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
               let op = c["op"] as? String else { reply(["ok": false, "error": "bad command"]); continue }
@@ -3381,7 +4292,7 @@ func cmdInput() {
             }
         case "click":
             if c["x"] != nil || c["y"] != nil { let p = pointer(); moveEvent(CGPoint(x: num("x", p.x), y: num("y", p.y))); usleep(16000) }
-            if let why = pressAllowed(c, at: pointer()) { reply(["ok": false, "error": why]); continue }
+            if let why = readyToPress(c) { reply(["ok": false, "error": why]); continue }
             let (dn, btn) = mouseType(c["button"] as? String ?? "left", down: true)
             let (up, _) = mouseType(c["button"] as? String ?? "left", down: false)
             for i in 1...max(1, Int(num("count", 1))) {
@@ -3395,7 +4306,7 @@ func cmdInput() {
             }
         case "down", "up":
             let b = c["button"] as? String ?? "left"
-            if op == "down", let why = pressAllowed(c, at: pointer()) { reply(["ok": false, "error": why]); continue }
+            if op == "down", let why = readyToPress(c) { reply(["ok": false, "error": why]); continue }
             // Never send a release for a press this actor didn't make (it would land on whatever is under the pointer).
             if op == "up", !buttonsDown.contains(b) {
                 let p = pointer()
@@ -3523,7 +4434,7 @@ func cmdInput() {
                 let p0 = pointer()
                 moveEvent(CGPoint(x: num("x", p0.x), y: num("y", p0.y))); usleep(40000)
             }
-            if let why = pressAllowed(c, at: pointer()) { reply(["ok": false, "error": why]); continue }
+            if let why = readyToPress(c) { reply(["ok": false, "error": why]); continue }
             let curve = ((c["force"] as? [NSNumber])?.map { max(0, min(2, $0.doubleValue)) })
                 ?? (op == "force_click" ? [0, 0.9, 1.5, 1.5, 0.9, 0] : [0, 0.5, 0])
             guard curve.count >= 2 else { reply(["ok": false, "error": "press: force needs at least 2 keyframes, e.g. [0, 0.5, 0]"]); continue }
@@ -3569,12 +4480,49 @@ func cmdInput() {
             let upE = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)
             upE?.setIntegerValueField(.mouseEventClickState, value: 1); send(upE)
             reply(["ok": true, "op": op, "x": p.x, "y": p.y, "ms": Int(Date().timeIntervalSince(t0) * 1000),
-                   "peak_force": curve.max() ?? 0, "force_clicked": maxStage == 2, "taken": cut]); continue
+                   "peak_force": curve.max() ?? 0, "force_clicked": maxStage == 2, "taken": cut, "down": hand.downT, "what": pressWhat]); continue
         case "pos": break
         case "wing":
             // One unbroken motion made of many moves (see Hand). The hand goes on living between wings.
             if !AXIsProcessTrusted() { reply(["ok": false, "error": "Accessibility permission missing for the host app"]); continue }
             reply(hand.wing(c, pressAllowed: { p in pressAllowed(c, at: p) }, scrollAllowed: { p in scrollAllowed(c, at: p) })); continue
+        case "look":
+            // The whole app at a glance (see AXI.look), to compare with the next one.
+            if !AXIsProcessTrusted() { reply(["ok": false, "error": "Accessibility permission missing for the host app"]); continue }
+            let b = (c["bounds"] as? [NSNumber]).flatMap { $0.count == 4 ? CGRect(x: $0[0].doubleValue, y: $0[1].doubleValue, width: $0[2].doubleValue, height: $0[3].doubleValue) : nil } ?? .zero
+            Ghost.pid = pid_t(num("pid", 0))
+            let wins = Hand.windowsNow(pid_t(num("pid", 0))).map(\.n) // before the reading: what comes during it is still news
+            var o = AXI.look(pid: pid_t(num("pid", 0)), bounds: b)
+            o["ok"] = true; o["op"] = op; o["t"] = hand.now(); o["wins"] = wins
+            reply(o); continue
+        case "pressed": reply(hand.pressedNow()); continue
+        case "windows": reply(["ok": true, "op": op, "wins": Hand.windowsNow(pid_t(num("pid", 0))).map(\.n)]); continue
+        case "came":
+            // Has something come up that whoever steers has not been told about? For the steps, which do not fly.
+            hand.lock.lock(); hand.targetPid = pid_t(num("pid", 0)); hand.known = Set((c["known"] as? [NSNumber] ?? []).map(\.intValue)); hand.cameList.removeAll { hand.known.contains($0.n) }; hand.lock.unlock()
+            var o: [String: Any] = ["ok": true, "op": op]
+            if let s = hand.surprise(busy: !buttonsDown.all.isEmpty) { o["surprise"] = ["n": s.n, "what": s.what, "says": s.says, "asks": s.asks, "t": s.t] }
+            reply(o); continue
+        case "find":
+            // Where a thing is, by name, waited for until it can be touched (see Hand.reach); a click with "aimed" then
+            // has to find it under the pointer.
+            guard AXIsProcessTrusted(), let b = c["bounds"] as? [NSNumber], b.count == 4 else { reply(["ok": false, "error": "find needs bounds and Accessibility permission"]); continue }
+            hand.lock.lock(); hand.targetPid = pid_t(num("pid", 0)); hand.lock.unlock()
+            let r = hand.reach(c["q"] as? String ?? "", role: c["role"] as? String, id: (c["id"] as? Bool) == true,
+                               bounds: CGRect(x: b[0].doubleValue, y: b[1].doubleValue, width: b[2].doubleValue, height: b[3].doubleValue),
+                               patience: num("patience_ms", 1500) / 1000) { takenNow() ? "the user took their input back (Esc ×6)" : nil }
+            switch r {
+            case .found(let el, let name, let f, let ties, let exact, let waited):
+                hand.reached = el
+                let q = CGPoint(x: min(max(f.midX, b[0].doubleValue + 2), b[0].doubleValue + b[2].doubleValue - 2),
+                                y: min(max(f.midY, b[1].doubleValue + 2), b[1].doubleValue + b[3].doubleValue - 2))
+                reply(["ok": true, "op": op, "x": q.x, "y": q.y, "frame": Hand.fr(f), "what": name, "ties": ties, "exact": exact, "waited_ms": waited * 1000, "win": Win.id(el) as Any? ?? NSNull()])
+            case .not(let why, let there):
+                var o: [String: Any] = ["ok": false, "op": op, "error": why]
+                if let there { o["in_sight"] = there }
+                reply(o)
+            }
+            continue
         case "raise": reply(Win.raiseOp(c)); continue
         case "restore": reply(Win.restoreOp(c)); continue
         case "inspect":
@@ -3622,7 +4570,9 @@ func cmdInput() {
             reply(["ok": false, "error": "unknown op \(op)"]); continue
         }
         let p = pointer()
-        reply(["ok": true, "op": op, "x": p.x, "y": p.y, "ms": Int(Date().timeIntervalSince(t0) * 1000)])
+        var o: [String: Any] = ["ok": true, "op": op, "x": p.x, "y": p.y, "ms": Int(Date().timeIntervalSince(t0) * 1000)]
+        if ["click", "down", "up", "press", "force_click"].contains(op) { o["down"] = hand.downT; o["what"] = pressWhat }
+        reply(o)
     }
     // Whoever was driving is gone: never leave a button held down behind it.
     for b in buttonsDown.all {

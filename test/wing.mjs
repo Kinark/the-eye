@@ -37,6 +37,22 @@ eq("flick alone is refused", !!parseWing("scroll down 10 flick").error, true);
 eq("scroll: down is negative, like the wheel", moves("scroll down 300 scroll left 40"), [{ k: "scroll", dy: -300, dx: 0 }, { k: "scroll", dy: 0, dx: 40 }]);
 eq("rest, settle, halt, with and without a number", moves("rest rest 80 settle settle 500 halt"),
   [{ k: "rest", ms: 200 }, { k: "rest", ms: 80 }, { k: "settle", ms: 2000 }, { k: "settle", ms: 500 }, { k: "halt" }]);
+eq("a pull with a goal", moves('"Volume" down E to:"Volume = 50" up'), [{ k: "thing", q: "Volume" }, { k: "down" }, { k: "dir", deg: 0, goal: { q: "Volume", attr: "value", op: "=", val: "50" } }, { k: "up" }]);
+eq("a goal on a thing's place, by id, with a limit", moves('W to:"#side.w <= 300" 4000'), [{ k: "dir", deg: 180, goal: { q: "side", id: true, attr: "w", op: "<=", val: "300", ms: 4000 } }]);
+eq("a scroll with a goal", moves('scroll down to:"Export" "Export" tap'), [{ k: "scroll", dy: -1, dx: 0, goal: { q: "Export" } }, { k: "thing", q: "Export" }, { k: "tap", count: 1 }]);
+eq("goals: words kept", parseWing('E to:"Volume = 50" 900 scroll up to:"Row 1"').words, ['E to:"Volume = 50" 900', 'scroll up to:"Row 1"']);
+eq("a pull until a thing is in sight, or out of it", moves('E to:"Inspector" W to:"!Inspector"'), [{ k: "dir", deg: 0, goal: { q: "Inspector" } }, { k: "dir", deg: 180, goal: { q: "Inspector", gone: true } }]);
+eq("two fingers with a goal", moves('fingers down to:"a.h >= 260" fingers up to:"Hours = 5" 4000 fingers left to:"!Settings" lift'),
+  [{ k: "fingers", deg: 90, goal: { seen: "a", attr: "h", op: ">=", val: "260" } }, { k: "fingers", deg: 270, goal: { q: "Hours", attr: "value", op: "=", val: "5", ms: 4000 } }, { k: "fingers", deg: 180, goal: { q: "Settings", gone: true } }, { k: "lift" }]);
+eq("until it ticks, the third tick, until it gives no more", moves('fingers down to:tick fingers NE to:tick 3 2000 fingers up to:end'),
+  [{ k: "fingers", deg: 90, goal: { tick: 1 } }, { k: "fingers", deg: 315, goal: { tick: 3, ms: 2000 } }, { k: "fingers", deg: 270, goal: { end: true } }]);
+eq("words kept with them", parseWing('fingers down to:tick 3 2000 fingers back fingers left 40 flick 900 lift').words, ["fingers down to:tick 3 2000", "fingers back", "fingers left 40 flick 900", "lift"]);
+eq("back, land, and how fast they leave", moves('fingers land fingers back fingers down 60 flick 900'), [{ k: "fingers", land: true }, { k: "fingers", back: true }, { k: "fingers", pts: [[0, 60]], flick: true, leave: 900 }]);
+eq("a goal cannot be flicked from", String(moves("fingers down to:tick flick")).includes("comes to rest there"), true);
+eq("a list, to its end", moves("scroll down to:end"), [{ k: "scroll", dy: -1, dx: 0, goal: { end: true } }]);
+eq("a wheel has no feeling for ticks: the fingers have", String(moves("scroll down to:tick")).includes("fingers up to:tick"), true);
+eq("a scroll goes to a thing", String(moves('scroll down to:"Volume = 5"')).includes("until it is in sight"), true);
+eq("a goal by itself says where it goes", String(moves('to:"Volume = 5"')).includes("goes right after them"), true);
 eq("pace", moves("slow walk brisk fast 300/s"), [220, 450, 700, 1200, 300].map((v) => ({ k: "speed", v })));
 eq("a drag, steered", moves('"Volume" down E 80 rest 200 W 30 up'),
   [{ k: "thing", q: "Volume" }, { k: "down" }, { k: "dir", deg: 0, dist: 80 }, { k: "rest", ms: 200 }, { k: "dir", deg: 180, dist: 30 }, { k: "up" }]);
@@ -65,7 +81,7 @@ const ms = (s) => wingMs(parseWing(s).moves);
 eq("a press on a thing is short", ms('"OK" tap') < 4000, true);
 eq("a rest counts in full", ms('"OK" tap rest 12000') >= 4000, true);
 eq("a wait counts its timeout", ms('tap until:"fps > 0" 5000') >= 4000, true);
-eq("a default wait_until is 2s", ms('tap until:"fps > 0"'), 150 + 2400);
+eq("a default wait_until is 2s", ms('tap until:"fps > 0"'), 250 + 2400);
 eq("fingers that play have no end", ms("756,14 fingers play rest 500"), Infinity);
 eq("a wander lasts as long as it says", ms("fingers wander 30 6000 lift") >= 4000, true);
 console.log(bad ? `${bad} FAILED` : "all wing words parse");

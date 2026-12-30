@@ -26,6 +26,10 @@ ok("the connect payload is an outline (< 26,000 chars)", total < 26_000, String(
 ok("the instructions carry the trigger, the lock and the way out", /USE IT BY DEFAULT/.test(ins) && /THE LOCK/.test(ins) && /Esc 6×/.test(ins) && /hands:false/.test(ins));
 ok("the instructions name real commands, not the skill's placeholder", !ins.includes("CLAUDE_SKILL_DIR") && ins.includes(`bun ${root}src/index.ts watch`));
 ok("no front matter in the instructions", !ins.startsWith("---"));
+ok("they teach driving, not a course written in advance", /DRIVE, DON'T SCRIPT/.test(ins) && /NO ANSWER/.test(ins));
+// The skill file says one thing more, to a model that has just opened it: make the call, and what to do without the tool.
+const file = readFileSync(`${root}skills/the-eye/SKILL.md`, "utf8");
+ok("the skill ends in what to do next; the instructions do not repeat it", /THE NEXT THING YOU DO IS A CALL/.test(file) && !/skill only|THE NEXT THING YOU DO/.test(ins));
 
 // Every chapter the tool offers is served, and the outline lists it.
 const chapters = tools.find((t) => t.name === "eye_drive").inputSchema.properties.guide.enum.filter((c) => c !== "overview");

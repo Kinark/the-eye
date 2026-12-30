@@ -34,6 +34,29 @@ private struct Ctx {
     var ox: CGFloat = 0, oy: CGFloat = 0, flip = false
 }
 
+/// The app's haptic ticks: what a finger on the trackpad feels and no picture shows ("lift here and it opens", a wheel
+/// passing a row). Every perform goes on as it was and leaves a line in `<recording>.ticks`: mach seconds, pattern.
+private enum EyeTicks {
+    static var fd: Int32 = -1
+    private static var hooked = false
+    static func listen(_ path: String) {
+        stop()
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0o644)
+        guard !hooked else { return }
+        let sel = #selector(NSHapticFeedbackPerformer.perform(_:performanceTime:))
+        guard let cls = object_getClass(NSHapticFeedbackManager.defaultPerformer), let m = class_getInstanceMethod(cls, sel) else { return }
+        hooked = true
+        typealias Perform = @convention(c) (AnyObject, Selector, Int, UInt) -> Void
+        let old = unsafeBitCast(method_getImplementation(m), to: Perform.self)
+        let new: @convention(block) (AnyObject, Int, UInt) -> Void = { me, pattern, time in
+            if fd >= 0 { let l = String(format: "%.5f %d\n", CACurrentMediaTime(), pattern); _ = l.withCString { write(fd, $0, strlen($0)) } }
+            old(me, sel, pattern, time)
+        }
+        method_setImplementation(m, imp_implementationWithBlock(new))
+    }
+    static func stop() { if fd >= 0 { close(fd); fd = -1 } }
+}
+
 final class EyeProbeRecording: NSObject {
     let id: String
     let path: String
@@ -141,6 +164,7 @@ final class EyeProbeRecording: NSObject {
     }
 
     func start() {
+        EyeTicks.listen(path + ".ticks")
         let sf = screen.frame
         let num = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0
         var head = "{\"k\":\"S\",\"id\":\(json(id)),\"pid\":\(getpid()),\"t\":\(CACurrentMediaTime()),\"display\":\(num)"
@@ -167,6 +191,7 @@ final class EyeProbeRecording: NSObject {
         finished = true
         link?.invalidate(); link = nil
         watchdog?.stop(); watchdog = nil
+        EyeTicks.stop()
         buf += "{\"k\":\"E\",\"reason\":\(json(reason)),\"ticks\":\(ticks),\"t\":\(CACurrentMediaTime())}\n"
         flush()
         io.sync { try? handle.close() }

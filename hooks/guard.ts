@@ -1,7 +1,8 @@
-// The plugin's PreToolUse hook: the screen is read through the eye's tools, in words. Two things are turned away
-// before they run, each with the tool call that answers the same question:
+// The plugin's PreToolUse hook: the screen is read through the eye's tools, in words. Two things are turned away before
+// they run, each with what to do instead:
 //   1. a picture of the screen: taking one, opening one, reading its pixels;
-//   2. the files of a run opened by hand instead of through eye_report.
+//   2. the files of a run opened by hand instead of through eye_report;
+// (A call that plans too far ahead is the server's to refuse, src/course.ts, so that every client is held to it.)
 // `decide` is pure (test/guard.mjs); the bottom of the file is the hook itself: JSON on stdin, a verdict on stdout.
 // The user's own switches, in the environment Claude Code starts with: THE_EYE_PICTURES=1 lifts 1, THE_EYE_FILES=1
 // lifts 2. A checkout of the-eye itself is exempt from 2: its analyzers are developed against those files.

@@ -154,6 +154,11 @@ export async function resolvePid(proc: string | number): Promise<{ pid: number; 
   const t = await resolveTarget(proc);
   return { pid: t.pid, name: t.name };
 }
+/** Where the running probe writes down the app's haptic ticks (a line each: mach seconds, pattern), or null. */
+export function probeTicks(): string | null {
+  const r = [...runs.values()].filter((x) => !x.final).pop();
+  return r && existsSync(`${r.out}.ticks`) ? `${r.out}.ticks` : null;
+}
 /** Live JSON of the most recent running probe recording (for eye_drive / eye_status). */
 export function activeProbeLive(): any | null {
   const r = [...runs.values()].filter((x) => !x.final).pop();

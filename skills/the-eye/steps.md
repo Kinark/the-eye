@@ -3,9 +3,17 @@
 `eye_drive {steps:[…]}` is for measuring and A/B: the same coordinates and timings every run, with a stop after each
 step. Up to 60 steps a call. For everything else a wing is easier (`guide:"wing"`).
 
+The same rules as in a wing: no step that acts is sent when something came up that was not named (`expect` it), or until
+the last press (`click`, `up`, `press`, `force_click`) or `scroll` was answered. A dead press ends the sequence there: "NOT SENT. The press on Button "Export…" got no answer". `anyway:true`
+on the press lifts it, which is also what keeps timings exact to the millisecond when two presses follow each other.
+
 ```
-eye_drive {app:"Notes", steps:[{op:"click", x:420, y:300}, {op:"scroll", dy:-200, momentum:true}, {op:"wait_until", expr:"!moving"}], end:true}
+eye_drive {app:"Notes", steps:[{op:"click", on:"Shopping"}, {op:"expect", on:"Milk"}, {op:"scroll", dy:-200, momentum:true}, {op:"wait_until", expr:"!moving"}], end:true}
 ```
+
+Nor are steps a course (`guide:"wing"`, How far ahead): three presses a call, and after a press a place, a scroll or a
+gesture only once you said what you expect to be there: `on:"…"`, or an `expect`, `gone`, `wait_until`, `assert` or
+`guard` before it. `wait` and `!moving` do not look. For an A/B, that same line in both runs keeps them alike.
 
 ## The steps
 
@@ -24,12 +32,19 @@ eye_drive {app:"Notes", steps:[{op:"click", x:420, y:300}, {op:"scroll", dy:-200
 | `wait` | `ms` |
 | `wait_until` | `expr`, `timeout_ms` (default 2000) |
 | `assert` | `expr`: the sequence stops unless it holds |
+| `expect` · `gone` | `on`: wait until that thing is there to be touched · until it is gone; `timeout_ms` (default 2000) |
 | `type` · `key` · `goto` · `reload` | websites only: `guide:"web"` |
 
-Any step may carry `guard` (an expression that must hold BEFORE it runs, else the sequence stops), `note` (a label
-for the report) and `on` (aim `move` / `click` / `down` at a probe layer by label or id instead of x,y: its centre,
-from the probe's live data; the layer must be moving or named in `probe:{watch:[…]}` when the session opens. In a
-website session `on` names a thing in the page).
+`on` aims `move` / `click` / `down` at a thing instead of x,y. Use it whenever the thing has a name:
+
+- an app: its accessibility name as in a wing, `on:"Save"`, `on:'Button:"Save"'`, `on:"#save-button"`. It is waited for
+  (`timeout_ms`, default 1500), flown to by the hand (`ms`, default 250), which keeps looking on the way, and pressed only if it is what is there.
+- a probe layer, by label or id: its centre, from the probe's live data; the layer must be moving or named in
+  `probe:{watch:[…]}` when the session opens. A thing accessibility calls exactly that comes first.
+- a website: a thing in the page (`guide:"web"`).
+
+Any step may also carry `guard` (an expression that must hold BEFORE it runs, else the sequence stops) and `note` (a
+label for the report).
 
 Coordinates are global points, top-left origin.
 
@@ -65,7 +80,7 @@ They do not receive `quickLook(with:)` (Look up): a real trackpad's comes from l
 - A scroll lands only where the app owns the window or the element under the pointer, inside the measured open
   area, or in `scroll_zones` (extra screen rects, kept for the session once given). A refused scroll says who owns
   the place. `force:true` on a scroll step skips the check.
-- A session that only watches (`hands:false`) runs `wait`, `wait_until` and `assert` and refuses the rest.
+- A session that only watches (`hands:false`) runs `wait`, `wait_until`, `assert`, `expect` and `gone` and refuses the rest.
 
 ## After each step
 

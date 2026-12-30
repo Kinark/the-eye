@@ -5,7 +5,12 @@ screenshots. It captures a screen region at the display's full refresh rate (Scr
 display refresh. From that log it reports how smooth an animation *actually looked*: real on-screen fps, stalled
 refreshes, hitches, frame-gap distribution, and the size/position curve of whatever moved.
 
-Built to answer "did this change make the animation smoother?" objectively, and to A/B app builds and settings.
+**What it is for:** an agent at an app the way a person is. It looks, reaches, feels the answer and changes its mind
+halfway, and can say afterwards that the popup opens but catches when it is pulled fast, with the numbers behind it.
+Seeing and moving are one act, not a script and a report read later. The rule that follows is
+[no move is planned past what has been seen](#how-far-ahead).
+
+It answers "did this change make the animation smoother?" objectively, and A/Bs app builds and settings.
 It's meant to be an agent's default way to test a macOS app's UI (SwiftUI or AppKit) on its own: find the element
 (accessibility tree), drive it (`eye_drive`), and measure the result, without asking the user to try it.
 Websites work the same way: `eye_drive {url}` (see [Websites](#websites)).
@@ -203,7 +208,7 @@ outline; the manual comes a chapter at a time, when its part is used. See [The m
 
 | tool | what |
 |---|---|
-| `eye_drive` | **the one that acts: one session on an app.** Its window recorded, the user's input held, a hand on the mouse and, in a Debug build, a probe inside the app. The first call opens it (`app`; `app_path` starts the app), every call may move, `end:true` closes it and returns what the whole of it looked like. Two ways to move, mixed freely: a `wing` (a line of words, one unbroken motion, things by name: `"7" tap "Add" tap "3" tap "Equals" tap settle`) or exact `steps` (`move`, `click`, `down`/`up`, `scroll`, `pinch`, `rotate`, `smart_zoom`, `swipe`, `press {force}` / `force_click`, `wait`, `wait_until`, `assert`). `hands:false` only watches (no hand, no lock): until `end:true`, for `seconds`, or while a `command` runs. `ask:"…"` puts a yes/no to the person at the machine; `quit:true` quits the app; `duplicates` decides what happens when several copies run. See [Driving live](#driving-live-eye_drive) |
+| `eye_drive` | **the one that acts: one session on an app.** Its window recorded, the user's input held, a hand on the mouse and, in a Debug build, a probe inside the app. The first call opens it (`app`; `app_path` starts the app), every call may move, `end:true` closes it and returns what the whole of it looked like. Two ways to move, mixed freely: a `wing` (a few words flown by a hand, things by name: `"7" tap "Add" tap "3" tap`) or exact `steps` (`move`, `click`, `down`/`up`, `scroll`, `pinch`, `rotate`, `smart_zoom`, `swipe`, `press {force}` / `force_click`, `wait`, `wait_until`, `assert`). `hands:false` only watches (no hand, no lock): until `end:true`, for `seconds`, or while a `command` runs. `ask:"…"` puts a yes/no to the person at the machine; `quit:true` quits the app; `duplicates` decides what happens when several copies run. See [Driving live](#driving-live-eye_drive) |
 | `eye_snapshot` | one still look, in words and numbers. `{rect}`: that screen region as it is. `{app}`: "Just a sec…" lock → raise the window even if covered or minimized → frame, element `tree`, `element` at x/y → put everything back exactly → release (the user is held 0.3–0.4s). The reply is `## at rest`: what the frame says by itself; `shapes:true` adds `## shapes`, every flat area with its bounds and colour |
 | `eye_inspect` | **accessibility view, no recording**: everything the element under a point exposes (default: the pointer), or the element **tree** of an app (`process`) or of the windows visible in a rect, one line per element with its bounds |
 | `eye_report` | **a run as a menu** (default: the open session's run, else the most recent; `run:"<name or label>"` for another). `{}`: the headline and one line per section; `open:"S"` a section, `open:"S1"` one thing with everything around it; `find:"…"` searches it all in plain words and ranks ("most cpu", "worst freeze", "Save button", "after 2s"). See [The menu](#the-menu). Deeper tables: `summary`, `timeline`, `explain` (worst gaps × cursor × element × step × main thread), `hover` (element-under-pointer changes), `compare` (runs), `probe` (probe.ndjson / one layer) |
@@ -217,7 +222,7 @@ What a call does without being asked:
 - **Words and numbers are the whole interface.** The eye reads every frame and says what it showed; no reply
   carries an image, the path of one, or the path of a run (a run has a name). The helper writes no frame of a
   recording to disk, and the frame read for a still look is deleted once read.
-- **The plugin enforces it.** `hooks/guard.ts` is a `PreToolUse` hook on `Bash`, `Read` and context-mode's shell
+- **The plugin enforces it.** `hooks/guard.ts` is a `PreToolUse` hook on `Bash`, `Read`, context-mode's shell
   tools. It denies taking a picture of the screen (`screencapture`, the helper's `snapshot` / `capture`, the capture
   APIs in a script), opening one (`Read` of any image file) and decoding one (PIL, OpenCV, ImageIO), and outside a
   checkout of the-eye it denies opening a run's files by hand. Each denial names the tool call that answers the
@@ -231,7 +236,7 @@ What a call does without being asked:
   that was above it, when the session ends (`front:false` leaves it where it is).
 - **A session with a hand ends by itself** after `idle_s` (30) without a call; the next `eye_drive` call hands over
   its report.
-- A watch session (`hands:false`) runs the passive steps (`wait`, `wait_until`, `assert`) and refuses the rest.
+- A watch session (`hands:false`) runs the passive steps (`wait`, `wait_until`, `assert`, `expect`, `gone`) and refuses the rest.
 
 Old → new (thirteen tools became five): `eye_act`, `eye_record`, `eye_stop`, `eye_probe`, `eye_lock`, `eye_app`
 launch / quit / relaunch → `eye_drive` (`steps` · `hands:false` with `seconds` / `command` · `end:true` · `probe` ·
@@ -622,12 +627,15 @@ including Peekaboo, `cliclick` and your own CGEvent drivers. With `allow: "tagge
 
 ### Driving live: `eye_drive`
 
-A list of points with a stop after each is not how a hand moves, and an agent should not have to move like that
-either. `eye_drive` flies a **wing**: one line of words, one motion, nothing decided between its points. Exact
-`steps` stay beside it for what has to repeat to the millisecond (measuring, A/B); both run in the same session.
+The agent is at the wheel: it acts, reads what came of it, decides the next move. `eye_drive` flies a **wing**: a line
+of words, as far as the agent knows what comes, by a hand that has mass, aims at things by name and stops by itself when
+the app does not answer. Exact `steps` stay beside it for what has to repeat to the millisecond (measuring, A/B); both
+run in the same session and follow the same rule.
 
 ```
-eye_drive {app:"Calculator", wing:'"Clear" tap "7" tap "Add" tap "3" tap "Equals" tap settle', end:true}   the whole loop in one call
+eye_drive {app:"Notes"}                                      open: what is in sight, by the names to aim with
+eye_drive {wing:'"Export…" tap'}                             one press, and what it brought
+eye_drive {app:"Calculator", wing:'"7" tap "Add" tap "3" tap'}   a short plan: the press at hand and two after it
 eye_drive {app:"Calculator", wing:'"Volume" down E 80 rest 200 W 30 up'}    opens a session; a drag, steered
 eye_drive {wing:'slow E'}                                    keep going east…
 eye_drive {wing:'S'}                                         …now bend south, from the speed it has
@@ -636,17 +644,119 @@ eye_drive {end:true}                                         let go, free the in
 eye_drive {rect:{x:356,y:0,w:800,h:300}, command:"./drive full"}                your own driver, watched
 ```
 
+#### How far ahead
+
+**No move is planned past what has been seen.** A person plans too, but only a little, and in two ways.
+
+*What to press next* is counted in presses. Finger sequences are planned about three ahead
+([Ariani et al. 2021](https://www.eneuro.org/content/8/2/ENEURO.0085-21.2021)), reaches at least two
+([2023 preprint](https://www.biorxiv.org/content/10.1101/2023.05.24.542099v1.full)), and speed was not found to change
+that ([Mantziara et al. 2021](https://doi.org/10.1152/jn.00645.2020)).
+
+*The movement itself* depends on velocity. A person corrects a reach about 160ms
+([Saunders & Knill 2003](https://doi.org/10.1007/s00221-003-1525-2)), or as early as 117ms
+([2005](https://doi.org/10.1007/s00221-004-2064-1)), after something changed, and that delay is the same at every speed.
+The distance flown meanwhile is not:
+
+| pace | committed before a person can correct |
+|---|---|
+| `slow` 220pt/s | 26–35pt |
+| `walk` 450 | 53–72pt |
+| `brisk` 700 | 82–112pt |
+| `fast` 1200 | 140–192pt |
+
+That stretch is where people misclick: the faster they go, the more of the way is already decided. The hand does not
+have this limit. It looks at its target again every 30ms and right before pressing, so it catches what a person would
+miss, at any pace, and tells it: see [Between the move and the click](#between-the-move-and-the-click).
+
+What a call may hold follows from the first horizon:
+
+- **Three presses in a call at most.** A drag is one.
+- **After a press, what comes next is aimed by name**, looked for as things are then, or comes after a word that says
+  what was expected: `expect:` `gone:` `until:` `check:` `js:` (steps: `expect`, `gone`, `wait_until`, `assert`, `guard`).
+  Not at `x,y`, not a way to go, a scroll or a gesture: those are guesses about a screen nobody has looked at.
+  `until:"!moving"` is not a look. `tap anyway` says that the press shows nothing, so the screen is still the one seen.
+- **After a scroll, no press on a place.** Something else is there now.
+- **A misclick is a finding.** When the hand did not press because something else was under it ("did not press: under
+  the hand is …"), a person may well have pressed that, the more likely the faster they came.
+
+- **Letting go of the trackpad counts as a press.** `lift` and `flick` decide what a thing does, as a press does.
+
+The server does not run a call that goes further, whichever client sent it: nothing opens, nothing waits in the queue,
+and the reply names the word that goes too far and hands back the part that may be sent. Of 835 recorded calls that
+moved something it would have turned away 171 (20%): 111 went on to a place or a gesture after a press, 44 pressed a
+place after a scroll, 16 had a fourth press. It judges the words of a call, not the app; what the app really does is the
+hand's to see (below). `THE_EYE_COURSES=1` in the server's environment is the user's switch. `pastSight` in
+`src/wing.ts` is the rule, `src/course.ts` says it, `test/course.mjs` checks both and every example in these docs.
+
+#### Between the move and the click
+
+The hand looks while it flies, and gives the moment back when something is not as it was seen.
+
+- **Something came up.** A window, sheet, popover, menu or system dialog the caller has not been told about stops the
+  hand, before it sets off or in mid-flight: `STOPPED: Sheet [390,455 260×122] came up 349ms after the press on Button
+  "Broken": "The disk is full" "Nothing was saved." [OK]. The plan does not name it`. The app's windows are listed about
+  every 30ms (0.2ms of work, no question to the app); a new one is read through accessibility and given 0.2s to fill in.
+  It is no surprise when the plan names something in it, by its exact name, or an `expect:` did. Tooltips and panels
+  with nothing to press are told, not stopped for. While a button is held or fingers are down, only what asks for an
+  answer (a sheet, a dialog) stops the hand; it brakes and goes on holding, the button or the trackpad.
+- **Misclicks a person would make.** At the point where the hand will land, it asks every 30ms what a touch would reach.
+  When that changes later than a person can correct (117–160ms; up to 206ms to call a press off,
+  [Mirabella et al. 2006](https://doi.org/10.1007/s00221-006-0456-0)), the reply says so: `✗ MISCLICK: a person would
+  have pressed Button "Delete" [619,469 92×34] here, going for Button "Keep". Until then that place was Button "Keep"
+  [619,469 92×34], for the 0.58s the hand was on its way; 50ms before the hand was on it (34pt away, at 666pt/s) it moved
+  to [719,469 92×34], and Button "Delete" was there.` The hand itself follows the thing and presses that, or nothing.
+  Aimed at a place (`x,y`), it does not press when another control is there than when it set off.
+- **Goals.** `"Volume" down E to:"Volume = 50" up` pulls until the thing says so: 12pt to see what it gives, the rest by
+  that, then corrections, back too. `>=` `<=` `>` `<`, a text, or a place (`"Sidebar.w >= 300"`; x, y, w, h). A thing that
+  does not follow is said not to (`Slider "Stuck" does not follow: it still says 10 after 60pt`), with the button still
+  held. `scroll down to:"Export"` scrolls until Export can be touched where it is, slower as it comes near; it says when
+  the list is at its end, when nothing moves, and when Export is the other way.
+- **Hover.** A wing that only goes to a thing says whether it answers the pointer, and how soon.
+
+What was found this way is repeated at the end of the session under `FOUND WHILE DRIVING`.
+
+#### A press has to be answered
+
+Why this exists: in 961 recorded `eye_drive` calls, agents wrote 330 press-to-press
+transitions and 283 of them (86%) had no check in between. When the button that should have opened a popup did nothing,
+the cursor flew the rest of the course over a popup that was not there. Now the hand does not act again until its last
+press (`tap`, the `up` of a drag, `press`, `force`; in steps `click`, `up`, `press`, `force_click`) or plain scroll was
+answered. A scroll is answered by anything moving that does not move by itself.
+The rules are in `src/answer.ts`, pure and tested; `settleOwed` in `src/index.ts` gathers what they judge by:
+
+| evidence | counts as an answer |
+|---|---|
+| the screen | a change outside the pressed control. The recorder publishes `spots` in the live file: for each 50ms bin every place that changed, as separate boxes (8pt tiles, joined when they touch), so a button lighting up and a clock ticking are two places. A button, link or menu item changing only inside its own frame is `lit`, not an answer; a canvas, list, slider or field changing inside itself is one |
+| the app's words | the first accessibility event after the press (`events.jsonl`): a window, sheet, menu, value or focus. Not the button or its own window taking the focus, not a value that was changing anyway |
+| the thing pressed | its value, name, selection or enabled state changed, or it went away. A tab already selected, a field that has the focus: nothing was owed |
+| two looks at the app | when all of that is silent, the app's windows, popups and named controls now against the last reply |
+
+What changes by itself is learned from the 20 seconds before the press, leaving out every stretch in which something
+was being done; a session's first press waits until 0.6s of the app left alone has been recorded. An answer is
+waited for up to 0.8s from the finger going down, 2s when the next word reaches for a thing by name. Then: `✗ NO ANSWER`
+and the hand stays where it pressed, `NOT DONE` lists the words not flown. Motion already under way at the press that
+simply goes on is `cannot tell`, and stops nothing. `tap anyway` / `anyway:true` goes on without an answer.
+
+**What a reply opens with:** each press and its answer, where the hand stopped, and `NEW SINCE YOUR LAST LOOK`: the
+difference between two looks at the app (`look` in the helper: every window, sheet, popover, open menu and named thing
+in them, at most 1500 elements or 0.7s), `+` came, `~` changed, `−` went. Things that only moved are not news. With
+`ax:false` neither the look nor the pressed thing is read, and only the screen and the events judge.
+
 | word | what the hand does |
 |---|---|
 | `"Name"` · `Button:"Name"` · `#identifier` | fly to that thing, found in the app's accessibility tree as it is right now; exact name beats prefix beats substring, things that can be pressed win ties |
 | `x,y` | fly to a point (global points) |
 | `N NE E SE S SW W NW` or `↑↗→↘↓↙←↖` | with a distance: that far that way. Without: keep flying that way until the next wing, the window's edge, or `coast_ms` |
-| `tap` `tap2` `tap3` `rtap` `down` `up` | press what is under the finger |
+| `tap` `tap2` `tap3` `rtap` `down` `up` | press what is under the finger; `tap anyway` = don't wait for its answer |
+| `expect:"Name" [ms]` · `gone:"Name" [ms]` | wait until that thing is there to be touched · until it is gone (default 2000ms); else the wing stops |
 | `scroll up\|down\|left\|right <px>` · `fling …` | a phased two-finger scroll at the pointer, named by where the page goes (`scroll down` = further down the page, whatever the Natural scrolling setting), exactly that many pixels, landing and lifting by itself · the same with momentum after the fingers lift |
-| `fingers …` · `… flick` · `lift` | two fingers on the trackpad, in two dimensions, named by where the FINGERS go (points, y down). What is under them follows as it does under a real hand: the scroll events are the ones this machine's trackpad would send under its Natural scrolling setting, direction flag included. Four strokes: `fingers up\|down\|left\|right\|<compass> <pt>` is a line; `fingers <dx>,<dy> <dx>,<dy> …` is ONE curved stroke through those offsets (a spline, it never stops at a point, so corners are turns); `fingers orbit <r> [turns]` draws a circle back to where it began (negative turns = the other way round); `fingers wander <r> [ms]` roams within `r` of where it is on two unrelated slow waves per axis with random phase, differently every time, and comes back (default 1500ms). They land with the first stroke and STAY DOWN: every further stroke is the same touch (began once, ended once) and exact to the pixel. Strokes written one after another are flown as ONE movement with no stop between them; the fingers slow into bends and run on the straights (speed follows the radius of the bend to the power ⅓, as a hand's does), a long stroke is faster than a short one, and each takes a slightly different time (±13%) around the wing's pace. `rest`, `settle`, `until:` and `check:` between strokes keep the fingers where they are; any other move lifts them first. `flick` after a stroke makes it leave at speed along its last direction, lift, and coast with momentum events. Fingers still down when the wing ends stay down while you read the reply, for `hold_ms` (default 20s), then lift by themselves; the reply says so either way. `fingers like:"last" [n]` plays back a touch the USER made, on its own clock: every recording also listens to the trackpad (`fingers.jsonl` in the run folder: one line per scroll event the user's fingers caused, never the-eye's own), a session that ends lists those touches under YOUR FINGERS (when, how long, where, travel, mean speed, how often it turned back, whether it left with a flick), and `like:` takes `last` or a run folder, with `n` choosing the touch (default the longest). A touch that left at speed (over 200 px/s in its last 40ms) is thrown again: the fingers lift at its end and momentum follows at that speed; one that came to a stop leaves the fingers down. This is how to play with something that follows the fingers and answers back (a notch that wobbles, a sheet that rubber-bands, a scrubber): stir it, read the reply, stir again or let go. Or let the hand do it: `fingers play [gentle\|lively\|wild] [size] [up\|down\|left\|right]` makes them play by themselves until told otherwise, also between calls (`hold_ms`). The hand reads the recording's 50ms motion bins twenty times a second and plays in phrases that run into each other: a pull and further while the thing grows, a wave that swells and goes on while the screen gives more, a shake, a slow slide, further than it has been, held stretched then let go, a flick let go at its fastest; it lifts to watch the thing settle and lands again; where the screen jumped without the fingers doing anything new (a POP) it goes slowly back over that place. Each stroke is a minimum-jerk submovement begun before the last has ended, and its turn, time and size lean on the previous one's. The reply lists what they did and where the screen gave most. A stroke written meanwhile redirects them, `fingers calm` stops the play with the fingers down, `lift` ends it. Also kept up until the next word: `fingers wave <±pt> [hz] [way]`, `fingers stir <r> [hz]`, `fingers roam <r>`, `fingers go <way>`, each optionally `along <dx>,<dy> [ms]` |
+| `fingers <way> to:…` · `fingers back` · `fingers land` · `flick [pt/s]` · `lift` | scrubbing: two fingers that pull until something is so, and then let go in one way or another. See [Scrubbing](#scrubbing) |
+| `fingers …` · `… flick` · `lift` | two fingers on the trackpad by distance, in two dimensions, named by where the FINGERS go (points, y down). What is under them follows as it does under a real hand: the scroll events are the ones this machine's trackpad would send under its Natural scrolling setting, direction flag included. Four strokes: `fingers up\|down\|left\|right\|<compass> <pt>` is a line; `fingers <dx>,<dy> <dx>,<dy> …` is ONE curved stroke through those offsets (a spline, it never stops at a point, so corners are turns); `fingers orbit <r> [turns]` draws a circle back to where it began (negative turns = the other way round); `fingers wander <r> [ms]` roams within `r` of where it is on two unrelated slow waves per axis with random phase, differently every time, and comes back (default 1500ms). They land with the first stroke and STAY DOWN: every further stroke is the same touch (began once, ended once) and exact to the pixel. Strokes written one after another are flown as ONE movement with no stop between them; the fingers slow into bends and run on the straights (speed follows the radius of the bend to the power ⅓, as a hand's does), a long stroke is faster than a short one, and each takes a slightly different time (±13%) around the wing's pace. `rest`, `settle`, `until:` and `check:` between strokes keep the fingers where they are; any other move lifts them first. `flick` after a stroke makes it leave at speed along its last direction, lift, and coast with momentum events. Fingers still down when the wing ends stay down while you read the reply, for `hold_ms` (default 20s), then lift by themselves; the reply says so either way. `fingers like:"last" [n]` plays back a touch the USER made, on its own clock: every recording also listens to the trackpad (`fingers.jsonl` in the run folder: one line per scroll event the user's fingers caused, never the-eye's own), a session that ends lists those touches under YOUR FINGERS (when, how long, where, travel, mean speed, how often it turned back, whether it left with a flick), and `like:` takes `last` or a run folder, with `n` choosing the touch (default the longest). A touch that left at speed (over 200 px/s in its last 40ms) is thrown again: the fingers lift at its end and momentum follows at that speed; one that came to a stop leaves the fingers down. This is how to play with something that follows the fingers and answers back (a notch that wobbles, a sheet that rubber-bands, a scrubber): stir it, read the reply, stir again or let go. Or let the hand do it: `fingers play [gentle\|lively\|wild] [size] [up\|down\|left\|right]` makes them play by themselves until told otherwise, also between calls (`hold_ms`). The hand reads the recording's 50ms motion bins twenty times a second and plays in phrases that run into each other: a pull and further while the thing grows, a wave that swells and goes on while the screen gives more, a shake, a slow slide, further than it has been, held stretched then let go, a flick let go at its fastest; it lifts to watch the thing settle and lands again; where the screen jumped without the fingers doing anything new (a POP) it goes slowly back over that place. Each stroke is a minimum-jerk submovement begun before the last has ended, and its turn, time and size lean on the previous one's. The reply lists what they did and where the screen gave most. A stroke written meanwhile redirects them, `fingers calm` stops the play with the fingers down, `lift` ends it. Also kept up until the next word: `fingers wave <±pt> [hz] [way]`, `fingers stir <r> [hz]`, `fingers roam <r>`, `fingers go <way>`, each optionally `along <dx>,<dy> [ms]` |
 | `pinch <scale> [ms]` · `rotate <degrees> [ms]` · `zoom` · `swipe left\|right\|up\|down` | trackpad gestures where the hand is (`zoom` = smart zoom) |
 | `press [ms]` · `force [ms]` | Force Touch: stage 1 · a force click |
 | `rest <ms>` · `settle` · `halt` | let time pass (a heading keeps flying) · wait until the screen is still · brake |
+| `E to:"Volume = 50" [ms]` · `scroll down to:"Export" [ms]` | pull, or scroll, until it is so (at most `ms`, default 10s and 12s) |
 | `until:"expr" [ms]` · `check:"expr"` | wait until the expression holds (default 2000ms) · stop the wing unless it holds |
 | `layer:"label"` | fly to that probe layer, where it is right now |
 | `slow` `walk` `brisk` `fast` `<n>/s` | pace from here on (220 / 450 / 700 / 1200 pt/s) |
@@ -658,9 +768,10 @@ closing speed proportional to the distance left, which with that mass is a sprin
 thing is looked at again every 30ms while the hand flies, and the aim moves with it.
 
 What it will not do, by construction rather than by a check bolted on: reach for a thing that is not in sight. A name
-that matches nothing ends the wing with the list of what *is* there; a thing with something else over it is not flown
+that matches nothing is looked for during 1.5s (a popup takes a moment), then ends the wing with the list of what *is* there; a thing with something else over it is not flown
 to ("Button "7" is there but not in sight: Finder's sidebar is over it"); a `tap` after a named thing presses only if
-that thing is what is under the finger at that moment. The hand reads the recording's live file itself and brakes
+that thing is what is under the finger at that moment, and never on a disabled control. In steps `on:"Save"` aims the same
+way. The hand reads the recording's live file itself and brakes
 where it is when the capture stream drops. Presses and gestures from `steps` are held to the same app (the owner of
 the element under the point is checked right before posting), and scrolls to where the app owns the window or the element under the pointer (a notch pill owns its window over the
 menu bar while accessibility answers with the menu bar, so either counts), to the measured open area, or to
@@ -681,6 +792,42 @@ The session ends with `end:true`, or by itself after `idle_s` (30) without a cal
 user's input is never kept while nobody is steering. A watch session (`hands:false`) has no idle end; it stops after
 `max_seconds`. The feeling costs the app the same as any accessibility client (see
 [AX context](#accessibility-ax-context)); for final frame-rate numbers use `steps` with `ax:false` and `probe:false`.
+
+### Scrubbing
+
+A scrub is a conversation: the thing follows the fingers, resists, ticks, and what it does in the end depends on how it
+is let go. `fingers` has all four parts.
+
+**A goal instead of a distance.** `fingers down to:…` goes that way until `"Hours = 5"` (a value), `"Panel.h >= 300"` (a
+place or a size), `"a.h >= 260"` (the screen, as the recording measures it), `"Settings"` / `"!Settings"` (in sight, out
+of it), `tick [n]` (the app's haptic tick) or `end` (it gives no more) is so. The hand reads the thing 80 times a second
+(the screen 20), slows down by what the thing has been giving per point, allows for what is still on its way, brakes,
+waits until it is at rest and looks again. For an exact value it reaches, looks and corrects. On a thing that goes in
+steps it fits a line through the edges it has seen, the ones crossed slowly weighing more, and stops in the middle of
+the step: over 20 rows of a 34pt wheel the median was 0.06 rows off the middle, the worst 0.23 (`test/wheel.mjs`). The
+same goals work for a pull with the button down (`"Volume" down E to:"Volume = 50" up`).
+
+**Fingers like a person's.** From 63 two-finger touches recorded on a MacBook Pro's trackpad:
+
+| | measured | what the hand does |
+|---|---|---|
+| widest touch | 558pt across, 501 up and down | a trackpad ends at 560×500: for an exact value they lift at rest and land again, else they stop and say so |
+| momentum after the lift | none of 19 touches that left slower than 328pt/s, all but one of 44 above 316 | coasts from 320pt/s, whether or not `flick` was written |
+| how a coast dies away | time constant 228ms (median of 14) | the same |
+| fingers at rest | not one of 6686 moves was empty: they tremble by a point | six 1pt there-and-backs when they stop, summing to nothing. Without them an app that smooths velocity over its events still believes they move: a wheel let go at rest on 5 went on to 6 |
+
+**What is not decided for you.** When a goal cannot be reached, or something comes up, the fingers stay down: letting go
+opens or closes things.
+
+**What a touch came to.** `src/scrub.ts` holds every reading a scrub can drive (the height and width of what hangs from
+the top edge, the edges of all that changed, the place of what moves) against the fingers' path, at every delay up to
+200ms, and takes the one that goes where they go. The reply says how much it gives per point, how far behind it is, where
+it began to resist, where it ticked, and what it did once let go: went on, went back, stayed. On the fixture, whose
+formulas are known, it read 0.64–0.71pt per point (true: 0.68), the tick at 147–152pt (150) and resistance from about
+100pt (105). Ticks are heard by the probe (`EyeTicks` in `swift/EyeProbe.swift`), which listens in on
+`NSHapticFeedbackManager`'s performer; the app's own ticks still reach the trackpad, so whoever sits there feels them.
+
+`bun test/scrub-e2e.mjs` drives a notch, a wheel and a pager through all of it and compares with what the app decided.
 
 ### Two-finger gestures
 
@@ -790,4 +937,4 @@ eye_drive  { rect: {x:356,y:0,w:800,h:300}, command: "./drive full", label: "tim
 eye_report { runs: ["baseline", "timer-on"] }
 ```
 
-Tests: `bun test/smoke.mjs` (all non-interactive tools), `bun test/guide.mjs` (the manual: the size of what is sent on connect, every chapter, a wing that cannot be read), `bun test/ax.mjs` (AX hover/tree path; never moves the pointer), `bun test/notice.mjs` (what a viewer would notice, on synthetic recordings), `bun test/why-e2e.mjs` (drive → see → why on a fixture app; takes the input lock).
+Tests: `bun test/smoke.mjs` (all non-interactive tools), `bun test/answer.mjs` (when a press counts as answered), `bun test/reflex.mjs` (what the hand does by itself on its way) and `bun test/answer-e2e.mjs` (all of it through the server and a real recording), both with a ghost hand that leaves the pointer alone, `bun test/drive.mjs` (whole sessions through the server over a made-up window: no lock, no pointer), `bun test/look.mjs` (the look before and after a press on a real app, pressed without the pointer), `bun test/answer-e2e.mjs` (the same with the real hand; takes the input lock), `bun test/guide.mjs` (the manual: the size of what is sent on connect, every chapter, a wing that cannot be read), `bun test/ax.mjs` (AX hover/tree path; never moves the pointer), `bun test/notice.mjs` (what a viewer would notice, on synthetic recordings), `bun test/why-e2e.mjs` (drive → see → why on a fixture app; takes the input lock).

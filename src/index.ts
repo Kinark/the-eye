@@ -7,7 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,12 +15,15 @@ import { analyze, compare, formatAnalysis, loadRun, timeline, type Options, type
 import { explain } from "./explain.ts";
 import { findText, menuText, openText, runIndex } from "./menu.ts";
 import { formatSeen, notice, type Seen } from "./notice.ts";
+import { scrub, scrubText } from "./scrub.ts";
 import { endUnder, startUnder, stopUnder, type Under } from "./under.ts";
 import { readShapes, shapesText, still, type Img } from "./still.ts";
-import { WING_WORDS, parseWing, wingMs } from "./wing.ts";
+import { PASSIVE_STEPS, WING_WORDS, acts, parseWing, reaches, stretches, wingMs, type Stretch } from "./wing.ts";
+import { course } from "./course.ts";
+import { ambientBefore, binOf, dead, diffHead, diffLook, diffText, homeOf, isEmpty, judge, judgeScroll, misclick, pressLine, surpriseText, withoutAmbient, type Bin, type Late, type Look, type Press, type Surprise, type Verdict } from "./answer.ts";
 import { CHAPTERS, chapter, chapterFor, overview, pointer } from "./guide.ts";
 import {
-  activeProbeLive as appProbeLive, activeProbeTarget, analyzeProbe, describeProbeLive, probeCommands, probeRunIds, probeRunsStatus,
+  activeProbeLive as appProbeLive, activeProbeTarget, analyzeProbe, describeProbeLive, probeCommands, probeRunIds, probeRunsStatus, probeTicks,
   resolvePid, setProbeRoot, snapshotStalls as appStalls, startProbe, stopProbes,
 } from "./probe.ts";
 import {
@@ -34,11 +37,15 @@ import {
 } from "./single.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const BIN = join(ROOT, "bin", "eye-capture");
+/** The native helper. THE_EYE_HELPER puts another program in its place (test/drive.mjs: a made-up window, no lock, no pointer). */
+const BIN = process.env.THE_EYE_HELPER ?? join(ROOT, "bin", "eye-capture");
+/** THE_EYE_GHOST=<pipe> (tests): the hand's events go into that pipe instead of the system, and nothing is locked. */
+const GHOST = process.env.THE_EYE_GHOST ? ["--ghost", process.env.THE_EYE_GHOST] : [];
 const SRC = join(ROOT, "swift", "EyeCapture.swift");
 const RUNS = process.env.THE_EYE_DIR ?? join(homedir(), "Library", "Caches", "the-eye", "runs");
 
 function ensureBinary() {
+  if (process.env.THE_EYE_HELPER) return;
   const stale = !existsSync(BIN) || (existsSync(SRC) && statSync(SRC).mtimeMs > statSync(BIN).mtimeMs);
   if (!stale) return;
   mkdirSync(dirname(BIN), { recursive: true });
@@ -370,7 +377,7 @@ const LOCK_COUNTDOWN_MS = 1500;
 /** Every lock blocks ALL physical input (pointer, gestures, keyboard). full: 3·2·1 then the orange overlay; quick: the "Just a sec…" pill. */
 function startLock(seconds: number, allow: "synthetic" | "tagged", style: LockStyle = "full"): Lock {
   ensureBinary();
-  const args = ["lock", "--seconds", String(seconds), "--allow", allow, "--style", style];
+  const args = ["lock", "--seconds", String(seconds), "--allow", allow, "--style", style, ...GHOST];
   const child = spawn(BIN, args, { stdio: ["pipe", "pipe", "pipe"] });
   child.stdin!.on("error", () => {});
   const id = `lock${++seq}`;
@@ -413,6 +420,8 @@ function tookBack(l: Lock) {
  * at once, gone with the answer. Resolves with the helper's answer line, or with why it could not be shown.
  */
 const presentQuestion: Presenter = async (question, preselect, seconds) => {
+  // A ghost takes nothing from the person at the machine, not even a moment for a question.
+  if (GHOST.length) return "a test with the ghost hand asks nobody: nothing was shown, and nothing of the user's may be touched";
   ensureBinary();
   const read = (out: string): Reply | string => {
     for (const line of out.split("\n")) {
@@ -581,7 +590,7 @@ function inputActor() {
     if (actor.binMtime === binMtime || actor.pending.length) return actor;
     actor.child.kill("SIGTERM");
   }
-  const child = spawn(BIN, ["input"], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(BIN, ["input", ...GHOST], { stdio: ["pipe", "pipe", "pipe"] });
   const a = { child, pending: [] as ((s: string) => void)[], buf: "", binMtime };
   child.stdout!.on("data", (d) => {
     a.buf += d;
@@ -1076,7 +1085,7 @@ function short(live: any): string {
 
 // The outline only: what each field means is the manual's "steps" chapter (skills/the-eye/steps.md).
 const stepSchema = z.object({
-  op: z.enum(["move", "click", "down", "up", "scroll", "pinch", "rotate", "smart_zoom", "swipe", "press", "force_click", "wait", "wait_until", "assert", "type", "key", "goto", "reload"]),
+  op: z.enum(["move", "click", "down", "up", "scroll", "pinch", "rotate", "smart_zoom", "swipe", "press", "force_click", "wait", "wait_until", "assert", "expect", "gone", "type", "key", "goto", "reload"]),
   x: z.number().optional(), y: z.number().optional().describe("Global points."),
   ms: z.number().optional().describe("move: glide (0 = jump) · wait · pinch/rotate/press: duration"),
   force: z.union([z.array(z.number().min(0).max(2)).min(2), z.boolean()]).optional().describe("press: pressure keyframes 0…2 (crossing 1 = force click) · scroll: true skips the where-may-it-land check"),
@@ -1094,9 +1103,10 @@ const stepSchema = z.object({
   key: z.string().optional().describe("key (websites): \"Enter\", \"Meta+a\""),
   url: z.string().optional().describe("goto (websites)"),
   js: z.string().optional().describe("wait_until/assert (websites): JS run in the page, truthy = holds"),
-  timeout_ms: z.number().optional().describe("wait_until (default 2000)"),
+  timeout_ms: z.number().optional().describe("wait_until / expect / gone (default 2000)"),
+  anyway: z.boolean().optional().describe("click/up/press/scroll: go on without its answer"),
   guard: z.string().optional().describe("Must hold before this step runs, else the sequence stops."),
-  on: z.union([z.string(), z.number()]).optional().describe("click/down/move at a thing instead of x,y. Websites: CSS selector, name or text in the page. Apps: a probe layer (label or id)."),
+  on: z.union([z.string(), z.number()]).optional().describe("The thing to click/down/move at, or to expect, by name as in a wing. Websites: also a CSS selector. Apps: also a probe layer."),
   note: z.string().optional(),
 });
 
@@ -1121,7 +1131,7 @@ async function restoreWindow(raised: any): Promise<string> {
  * only for a window there is something of to see: not minimized, on screen (not hidden, not on another Space), on a
  * display that is awake and unlocked. `willRaise`: the caller brings it forward next, so hidden / minimized is fine.
  */
-async function windowRect(pid: number, window?: string, willRaise = false): Promise<{ ok: true; rect: Rect; display: number; what: string; on_top: boolean } | { ok: false; error: string }> {
+async function windowRect(pid: number, window?: string, willRaise = false): Promise<{ ok: true; rect: Rect; display: number; origin: number[]; what: string; on_top: boolean } | { ok: false; error: string }> {
   const r = await actorSend({ op: "raise", locate: true, pid, ...(window ? { title: window } : {}) });
   if (!r.ok) return { ok: false, error: String(r.error) };
   if (r.screen_locked) return { ok: false, error: "the screen is locked: there is nothing to see or press until it is unlocked" };
@@ -1132,7 +1142,7 @@ async function windowRect(pid: number, window?: string, willRaise = false): Prom
   const x0 = Math.max(fx, dx), y0 = Math.max(fy, dy), x1 = Math.min(fx + fw, dx + dw), y1 = Math.min(fy + fh, dy + dh);
   if (x1 - x0 < 8 || y1 - y0 < 8) return { ok: false, error: `window "${r.title}" is off screen` };
   const rect = { x: Math.round(x0 - dx), y: Math.round(y0 - dy), w: Math.round(x1 - x0), h: Math.round(y1 - y0) };
-  return { ok: true, rect, display: Number(r.display), what: `"${r.title || "untitled"}" [${rectArg(rect)}]`, on_top: !!r.on_top };
+  return { ok: true, rect, display: Number(r.display), origin: [dx, dy], what: `"${r.title || "untitled"}" [${rectArg(rect)}]`, on_top: !!r.on_top };
 }
 const fmtWin = (r: any) => `"${r.title || "untitled"}" #${r.number} [${r.frame.map((v: number) => v.toFixed(0)).join(",")}]`;
 
@@ -1191,6 +1201,16 @@ async function actSteps(p: any, target: { pid: number; name: string } | null, fr
         stopped = `${tag}: NOT SENT — the user took their input back (Esc ×6). Steps #${i}…#${p.steps.length - 1} were not run (${p.steps.length - i} of ${p.steps.length})`;
         break;
       }
+      // The last press first: nothing acts until it was answered.
+      if (drive?.owed && !PASSIVE_STEPS.has(s.op)) {
+        const why = await settleOwed(drive, s.on !== undefined);
+        if (why) { stopped = `${tag}: NOT SENT. ${why} Steps #${i}…#${p.steps.length - 1} were not run (${p.steps.length - i} of ${p.steps.length}).`; break; }
+      }
+      // Something came up that nobody named: a step that goes to a place does not go. (A step with a name flies, and looks itself.)
+      if (drive?.target && !PASSIVE_STEPS.has(s.op) && !["up", "type", "key", "goto", "reload"].includes(s.op) && (s.on === undefined || pageOpen())) {
+        const c = await actorSend({ op: "came", pid: drive.target.pid, known: drive.wins });
+        if (c.surprise) { stopped = `${tag}: NOT SENT. ${surprised(drive, c.surprise)} Steps #${i}…#${p.steps.length - 1} were not run (${p.steps.length - i} of ${p.steps.length}).`; break; }
+      }
       if (s.guard && !evalExpr(s.guard, scope(readNow(), ptr, hover))) { stopped = `${tag}: guard failed: ${s.guard}`; break; }
       if (s.op === "wait") { await sleep(s.ms ?? 300); await look(); }
       else if (s.op === "wait_until" || s.op === "assert") {
@@ -1214,6 +1234,11 @@ async function actSteps(p: any, target: { pid: number; name: string } | null, fr
         }
         const what = [s.expr, s.js && `page: ${s.js}`].filter(Boolean).join(" && ");
         if (!ok) { lines.push(`${stamp()} ${tag} ✗ ${what}${why} · ${short(readNow())}${over()}`); stopped = `${tag}: not satisfied: ${what}${why}`; break; }
+      } else if (s.op === "expect" || s.op === "gone") {
+        if (s.on === undefined || !drive?.target) { stopped = `${tag}: needs on (the name of the thing) and a session on an app or a page`; break; }
+        const r = await comes(drive, String(s.on), s.op === "expect", s.timeout_ms ?? 2000);
+        if (!r.ok) { stopped = `${tag}: ${r.why}`; break; }
+        pressNote = ` · ${r.why}`;
       } else if (["type", "key", "goto", "reload"].includes(s.op)) {
         // Straight into the page through the browser: no pointer, no focus fight with other apps.
         if (!pageOpen()) { stopped = `${tag}: ${s.op} needs a website session (eye_drive {url})`; break; }
@@ -1232,7 +1257,8 @@ async function actSteps(p: any, target: { pid: number; name: string } | null, fr
             ownedScroll = true;
           }
         }
-        const { guard, force, note, expr, timeout_ms, on, text, key, url, js, ...cmd } = s as any;
+        const { guard, force, note, expr, timeout_ms, on, text, key, url, js, anyway, ...cmd } = s as any;
+        if (!axOn) cmd.ax = false;
         if (ownedScroll) { cmd.require_pid = target!.pid; ownedScroll = false; }
         // Aim at a probe layer: its centre, read from the live probe data right now.
         let aimed: number[] | null = null;
@@ -1248,9 +1274,29 @@ async function actSteps(p: any, target: { pid: number; name: string } | null, fr
           const want = String(on).toLowerCase();
           const hit = [...(pl?.moving ?? []), ...(pl?.watched ?? [])].find((e: any) =>
             !e.gone && e.rect && (typeof on === "number" ? e.id === on : String(e.label).toLowerCase().includes(want)));
-          if (!hit) { stopped = `${tag}: no live probe layer matches ${JSON.stringify(on)} (probe:{watch:[…]} when the session opens shows it)`; break; }
-          aimed = hit.shape ?? hit.rect;
-          cmd.x = aimed![0] + aimed![2] / 2; cmd.y = aimed![1] + aimed![3] / 2;
+          // By name, as a wing aims: the thing accessibility calls exactly that, else a probe layer, else the nearest name.
+          const found = typeof on === "string" && drive?.target ? await findThing(drive, on, hit ? 0 : s.timeout_ms ?? 1500) : null;
+          if (found?.ok && (found.exact || !hit)) {
+            pressNote = ` · ${found.what}${found.exact ? "" : ` (nothing is called exactly ${JSON.stringify(on)})`}${found.waited_ms > 250 ? ` after ${found.waited_ms.toFixed(0)}ms` : ""}`;
+            // The hand of a wing takes it from here: it flies there, sees what moves or comes up meanwhile, and presses only that.
+            const gestured = ["press", "force_click", "pinch", "rotate", "smart_zoom", "swipe"].includes(s.op);
+            const dist = Math.hypot(found.x - ptr.x, found.y - ptr.y), speed = Math.min(4000, Math.max(300, dist / ((gestured ? 250 : s.ms ?? 250) / 1000)));
+            const r = await handTo(drive!, on as string, s.op === "click" ? [{ k: "tap", count: s.count, button: s.button, hold_ms: s.hold_ms }] : s.op === "down" ? [{ k: "down", button: s.button }] : [{ k: "halt" }], { speed });
+            if (!r.ok) { stopped = `${tag}: ${r.error}`; break; }
+            ptr = { x: r.x, y: r.y };
+            if (!gestured) {
+              const m = (r.marks ?? []).filter((x: any) => /tap|^down$/.test(x.k)).pop();
+              if (s.op === "down") heldButton = s.button ?? "left";
+              if (s.op === "click" && m) await owe(drive!, "click", m, !!s.anyway, axOn);
+              await look();
+              lines.push(`${stamp()} ${tag}${pressNote} → p(${ptr.x.toFixed(0)},${ptr.y.toFixed(0)}) · ${short(readNow())}${over()}`);
+              continue;
+            }
+            cmd.aimed = true;
+          } else if (hit) {
+            aimed = hit.shape ?? hit.rect;
+            cmd.x = aimed![0] + aimed![2] / 2; cmd.y = aimed![1] + aimed![3] / 2;
+          } else { stopped = `${tag}: ${found ? `${found.error}${found.in_sight ? `; in sight: ${found.in_sight.join(" · ") || "nothing that can be pressed"}` : ""}` : `no live probe layer matches ${JSON.stringify(on)}`}`; break; }
         }
         const gesture = ["pinch", "rotate", "smart_zoom", "swipe", "press", "force_click"].includes(s.op);
         if (s.op === "click" || s.op === "down" || gesture) {
@@ -1276,8 +1322,11 @@ async function actSteps(p: any, target: { pid: number; name: string } | null, fr
         }
         if (!r.ok) { stopped = `${tag}: ${r.error}${/REFUSED press/.test(String(r.error)) && front.want === false ? " (front:false — not raising it)" : ""}`; break; }
         ptr = { x: r.x, y: r.y };
+        if (drive && s.op !== "move") { const t1 = Date.now() / 1000, l = readNow(); if (l?.t0_mach) drive.doing.push([wall0 - l.t0_wall + l.t0_mach, t1 - l.t0_wall + l.t0_mach + 1.5]); }
         if (s.op === "down") heldButton = s.button ?? "left"; else if (s.op === "up" || s.op === "click") heldButton = null;
-        if (r.peak_force !== undefined) pressNote = ` · peak force ${r.peak_force}${r.force_clicked ? " (force click: reached stage 2)" : " (stage 1 only)"}`;
+        if (drive && ["click", "up", "press", "force_click"].includes(s.op) && !r.skipped) await owe(drive, s.op, r, !!s.anyway, axOn);
+        if (drive && s.op === "scroll") { const l = readNow(); if (l?.t0_mach) oweScroll(drive, `scroll ${[s.dy && `dy ${s.dy}`, s.dx && `dx ${s.dx}`].filter(Boolean).join(" ")}`, wall0 - l.t0_wall + l.t0_mach, r.x, r.y, !!s.anyway); }
+        if (r.peak_force !== undefined) pressNote += ` · peak force ${r.peak_force}${r.force_clicked ? " (force click: reached stage 2)" : " (stage 1 only)"}`;
         await look();
       }
       lines.push(`${stamp()} ${tag}${pressNote} → p(${ptr.x.toFixed(0)},${ptr.y.toFixed(0)}) · ${short(readNow())}${over()}`);
@@ -1340,12 +1389,173 @@ type Drive = {
   block: boolean;
   /** The hand's two-finger touches so far: [recording seconds, x, y, touch number], on the trackpad from where each landed, y down. */
   hand: number[][];
+  /** Every time they let go: when, how fast, which touch; and what each touch came to, for the session's report. */
+  lifts: { t: number; v: number; coasts: boolean; n: number }[]; touches: Map<number, string[]>;
+  /** The press the app has not answered yet, and what came of each one in this call. The last press of all. */
+  owed?: Owed; told: string[]; pressed?: { t: number; what: string };
+  /** The app as it was when the caller last heard of it; `stale` = something was pressed since. */
+  look?: (Look & { t: number }) | null; stale: boolean;
+  /** The windows the caller has been told about: anything else that is on screen came up since (a surprise). */
+  wins: number[];
+  /** When this call began, on the recording's clock (mach s). */
+  callAt: number;
+  /** Misclicks and surprises of the whole session, for its last reply. */
+  found: string[];
+  /** The screen's bins and the app's events so far (tend), the recorded display's corner in global points, and the
+   * stretches (mach s) in which something was done to the app: what moves outside them moves by itself. */
+  bins: Bin[]; heard: any[]; heardTo: number; off: number[]; doing: number[][]; tending?: NodeJS.Timeout;
   /** The recording's clock at the last reply that left fingers down (else 0): what they kept doing since then is shown with the next one. */
   seenTo: number;
 };
 let drive: Drive | null = null;
 /** How a session that ended by itself (nobody steering) went: handed over with the next eye_drive call. */
 let driveEnded = "";
+
+// ---- the last press, until it is answered
+//
+// The hand does not act again until the app answered its last press: a course that flies on after a button did nothing
+// is a script, not a hand. answer.ts judges; this gathers what it judges by, for wings and for steps alike.
+
+/** A press whose answer is still awaited. `anyway`: it has nothing to show, go on without one. */
+type Owed = { p: Press; how: string; anyway: boolean; ax: boolean; scroll?: boolean };
+/** How long an answer is waited for: any sign at all, and longer when what comes next is a thing it may be bringing. */
+const ANSWER_MS = 800, COMING_MS = 2000;
+
+/** The recording's clock (mach s) at the last bin it has written. */
+const machNow = (d: Pick<Drive, "bins">) => d.bins[d.bins.length - 1]?.t ?? 0;
+/** The places that change by themselves, as seen before `t`: `d.doing` = when somebody was doing something. */
+const ambient = (d: Drive, t: number) => ambientBefore(d.bins, t, d.doing, d.job.rect.w * d.job.rect.h);
+/** What the session sees and hears, kept as it comes: the live file holds only the last second of the screen. */
+function tend(d: Pick<Drive, "job" | "bins" | "heard" | "heardTo" | "off">) {
+  const last = machNow(d);
+  for (const v of (readLive(d.job.capture)?.spots ?? []) as number[][]) if (v[0] > last + 0.001) d.bins.push(binOf(v, d.off));
+  if (d.bins.length > 1400) d.bins.splice(0, 400);
+  const f = join(d.job.capture.dir, "events.jsonl");
+  try {
+    const size = statSync(f).size;
+    if (size <= d.heardTo) return;
+    const buf = Buffer.alloc(size - d.heardTo), fd = openSync(f, "r");
+    try { readSync(fd, buf, 0, buf.length, d.heardTo); } finally { closeSync(fd); }
+    const cut = buf.lastIndexOf(10);
+    if (cut < 0) return;
+    d.heardTo += cut + 1;
+    for (const l of buf.subarray(0, cut).toString("utf8").split("\n")) try { d.heard.push(JSON.parse(l)); } catch { /* torn line */ }
+    if (d.heard.length > 2000) d.heard.splice(0, 1000);
+  } catch { /* no events in this session */ }
+}
+/** The app at a glance, to compare with the next one. null when it cannot be read. */
+async function lookNow(d: Drive): Promise<(Look & { t: number }) | null> {
+  if (!d.target) return null;
+  const room = await driveRoom(d);
+  const r = await actorSend({ op: "look", pid: d.target.pid, bounds: "bounds" in room ? room.bounds : undefined });
+  if (r.ok && r.wins) d.wins = r.wins;
+  return r.ok ? { rows: r.rows, cut: r.cut, t: r.t } : null;
+}
+/** The windows that are up now are known to the caller, for a session that does not look (ax:false). */
+async function knowWindows(d: Drive) {
+  if (!d.target) return;
+  const r = await actorSend({ op: "windows", pid: d.target.pid });
+  if (r.ok && r.wins) d.wins = r.wins;
+}
+/** A finger went up: from here on the app owes an answer. */
+async function owe(d: Drive, how: string, r: any, anyway: boolean, ax: boolean) {
+  const live = readLive(d.job.capture);
+  if (!r?.down || !live?.t0_mach) return;
+  const was = ax ? (await actorSend({ op: "pressed" })).was ?? {} : {};
+  d.doing.push([r.down, r.down + 1.5]);
+  d.owed = { how, anyway, ax, p: { t: r.down, wall: r.down - live.t0_mach + live.t0_wall, what: r.what || `(${Number(r.x).toFixed(0)},${Number(r.y).toFixed(0)})`,
+    frame: was.frame, role: was.role, label: was.title ?? was.description ?? was.identifier, home: homeOf(d.look, was.frame) } };
+  d.pressed = { t: r.down, what: d.owed.p.what };
+}
+/** A scroll went out: something has to move. `from`: mach s when it began. */
+function oweScroll(d: Drive, what: string, from: number, x: number, y: number, anyway: boolean) {
+  d.owed = { how: "", anyway, ax: false, scroll: true, p: { t: from, wall: 0, what: `${what} at (${x.toFixed(0)},${y.toFixed(0)})` } };
+}
+/** Waits for the answer to the last press, `patience` ms from the press at most, and tells it. "" = go on; else why the hand stays where it is. */
+async function settleOwed(d: Drive, coming = false, patience = coming ? COMING_MS : ANSWER_MS): Promise<string> {
+  const q = d.owed;
+  if (!q) return "";
+  d.owed = undefined;
+  if (q.scroll) {
+    const own = ambient(d, q.p.t), end = Date.now() + 500;
+    const seen = (over = false) => { tend(d); return judgeScroll(q.p.t, { bins: d.bins, ambient: own, over }); };
+    while (!seen() && !q.anyway && !d.taken && Date.now() < end) await sleep(20);
+    const v = seen(true)!;
+    d.stale = true;
+    if (!dead(v)) return "";
+    d.told.push(`● ${q.p.what} → ✗ NO ANSWER: ${v.why}`);
+    return q.anyway ? "" : `${q.p.what} moved nothing.`;
+  }
+  let v: Verdict | null = null, self: any, asked = 0;
+  const end = q.p.wall * 1000 + patience, own = ambient(d, q.p.t), by = () => ({ bins: d.bins, events: d.heard, ambient: own, look: d.look, self });
+  for (;;) {
+    tend(d);
+    if (q.ax && Date.now() - asked > 60) { self = await actorSend({ op: "pressed" }); asked = Date.now(); }
+    v = judge(q.p, by());
+    if (v || q.anyway || d.taken || Date.now() >= end) break;
+    await sleep(12);
+  }
+  if (!v && !q.anyway && !d.taken) {
+    // Nothing on the screen and nothing said. Before that is believed: is the app itself different?
+    const before = d.look, now = q.ax && before && !d.stale ? await lookNow(d) : null;
+    const df = now && before ? withoutAmbient(diffLook(before, now), own) : null;
+    v = df && !isEmpty(df) ? { state: "answered", why: diffHead(df) } : judge(q.p, { ...by(), over: true });
+    if (v && df && dead(v)) v.why += ", and none of its windows or controls are different";
+  }
+  d.stale = true; // what was seen last is from before this press
+  d.told.push(q.anyway && !v ? `● ${q.how} ${q.p.what} → went on without waiting for an answer (anyway)` : pressLine(q.p, q.how, v));
+  if (q.anyway || !dead(v)) return "";
+  return `The press on ${q.p.what} got no answer, and the hand does not act again until a press is answered.`;
+}
+/** What came up, in the words of the reply; it goes into the session's findings too. */
+function surprised(d: Drive, s: Surprise): string {
+  const last = d.pressed && s.t >= d.pressed.t && s.t - d.pressed.t < 5 ? `${((s.t - d.pressed.t) * 1000).toFixed(0)}ms after the press on ${d.pressed.what}` : s.t < d.callAt ? `by itself, ${(d.callAt - s.t).toFixed(1)}s before this call, while you were thinking` : "by itself, while the hand was at work";
+  const t = surpriseText(s, last);
+  d.found.push(t); d.wins.push(s.n);
+  return t;
+}
+/** The misclicks a person would have made in this stretch. */
+function misclicks(d: Drive, r: any) {
+  for (const l of (r.late ?? []) as Late[]) { const t = misclick(l); if (t) { d.told.push(t); d.found.push(t); } }
+}
+/** How a named thing is asked for. */
+function named(on: string): { q: string; role?: string; id?: boolean } {
+  const role = /^([A-Za-z]+):"([^"]*)"$/.exec(on), bare = /^"([^"]*)"$/.exec(on)?.[1];
+  return role ? { q: role[2], role: role[1] } : on.startsWith("#") && on.length > 1 ? { q: on.slice(1), id: true } : { q: bare ?? on };
+}
+/** The hand itself, for a step that names its thing: it flies there, keeps its eyes open and presses only that. */
+async function handTo(d: Drive, on: string, then: any[], o: { speed?: number; patience_ms?: number }): Promise<any> {
+  const room = await driveRoom(d);
+  if ("error" in room) return { ok: false, error: room.error };
+  const r = await actorSend({ op: "wing", moves: [{ k: "thing", ...named(on), patience_ms: o.patience_ms ?? 1500 }, ...then], pid: d.target!.pid, require_pid: d.target!.pid, bounds: room.bounds,
+    live: liveFile(d.job.capture), known: d.wins, pace: o.speed ?? 700, max_ms: 20_000 }, 25_000);
+  if (!r.ok) return r;
+  d.wins.push(...(r.met ?? []));
+  misclicks(d, r);
+  if (r.surprise) return { ok: false, error: surprised(d, r.surprise) };
+  return r.stopped ? { ok: false, error: `${r.stopped}${r.in_sight ? `; in sight: ${r.in_sight.join(" · ") || "nothing that can be pressed"}` : ""}` } : r;
+}
+/** Where a thing is, by the names a wing uses: Save · Button:"Save" · #identifier. Waited for; found means it can be touched. */
+async function findThing(d: Drive, on: string, patience: number): Promise<any> {
+  const room = await driveRoom(d);
+  if ("error" in room) return { ok: false, error: room.error };
+  return actorSend({ op: "find", ...named(on), pid: d.target!.pid, bounds: room.bounds, patience_ms: patience }, patience);
+}
+/** Waits for a thing to be there (`come`) or to be gone. */
+async function comes(d: Drive, on: string, come: boolean, ms: number): Promise<{ ok: boolean; why: string }> {
+  const t0 = Date.now(), secs = () => `${Date.now() - t0}ms`;
+  if (come) {
+    const r: any = pageOpen() ? await pageFind({ q: on, timeout_ms: ms }) : await findThing(d, on, ms);
+    if (r.ok && r.win) d.wins.push(r.win); // it was expected: the window it is in is no surprise
+    return r.ok ? { ok: true, why: `${r.label ?? r.what} is there (${secs()})` } : { ok: false, why: `it did not come: ${r.error}${r.in_sight ? `; in sight instead: ${r.in_sight.join(" · ") || "nothing that can be pressed"}` : ""}` };
+  }
+  for (let r: any; ; await sleep(60)) {
+    r = pageOpen() ? await pageFind({ q: on, timeout_ms: 0 }) : await findThing(d, on, 0);
+    // A thing that merely has that name in its own is another thing.
+    if (r.ok ? r.exact === false : /^(there is no |nothing on the page matches|.* is on the page but not visible)/.test(String(r.error))) return { ok: true, why: `${on} is gone (${secs()})` };
+    if (Date.now() - t0 >= ms) return { ok: false, why: `${on} is still there after ${ms}ms${r.ok ? "" : ` (${r.error})`}` };
+  }
+}
 
 /** The room the hand may move in, global points. An error when the window is not there to be seen. */
 async function driveRoom(d: Drive): Promise<{ bounds: number[] } | { error: string }> {
@@ -1359,15 +1569,44 @@ async function driveRoom(d: Drive): Promise<{ bounds: number[] } | { error: stri
 
 /** What the hand's fingers drew since its last reply: kept for the film strip, and in hand.jsonl for the session's report. */
 function keepTouch(d: Drive, r: any) {
-  if (!r?.ftrace?.length) return;
   const t0 = Number(readLive(d.job.capture)?.t0_mach ?? 0);
   if (!t0) return;
+  for (const l of r?.lifts ?? []) d.lifts.push({ t: l.t - t0, v: Math.hypot(l.vx, l.vy), coasts: !!l.coasts, n: l.n });
+  if (!r?.ftrace?.length) return;
   // The hand reports wheel pixels; with Natural scrolling off the fingers went the other way.
   const sg = r.natural === false ? -1 : 1, r3 = (v: number) => Math.round(v * 1000) / 1000;
   const rows = (r.ftrace as number[][]).map(([t, x, y, n]) => [r3(t - t0), r3(x * sg), r3(y * sg), n]);
   d.hand.push(...rows);
   if (d.hand.length > 40_000) d.hand.splice(0, d.hand.length - 40_000);
   try { appendFileSync(join(d.job.capture.dir, "hand.jsonl"), rows.map((x) => JSON.stringify(x)).join("\n") + "\n"); } catch { /* run dir gone */ }
+}
+/** The app's haptic ticks so far, on the recording's clock. */
+function ticksFelt(t0: number): number[] {
+  const f = probeTicks(), out: number[] = [];
+  if (!f || !t0) return out;
+  try { for (const l of readFileSync(f, "utf8").split("\n")) { const t = parseFloat(l) - t0; if (Number.isFinite(t)) out.push(t); } } catch { /* the probe ended */ }
+  return out;
+}
+/** Waits until the frames on disk reach `t` (the recording's clock), 0.5s at most: they are written ten times a second. */
+async function seenUpTo(d: Drive, t: number) {
+  for (const end = Date.now() + 500; Date.now() < end; await sleep(40)) try { const { rows } = loadRun(d.job.capture.csv); if ((rows[rows.length - 1]?.t ?? 0) >= t) return; } catch { return; }
+}
+/** What each touch since `since` came to (scrub.ts): how the thing went along, where it resisted and ticked, what it did once let go. */
+function touchesSince(d: Drive, since: number): string[] {
+  const fresh = [...new Set([...d.hand.filter((x) => x[0] >= since - 0.02).map((x) => x[3]), ...d.lifts.filter((l) => l.t >= since - 0.02).map((l) => l.n)])].slice(-4), L: string[] = [];
+  if (!fresh.length) return L;
+  try {
+    const { rows } = loadRun(d.job.capture.csv), ticks = ticksFelt(Number(readLive(d.job.capture)?.t0_mach ?? 0));
+    for (const n of fresh) {
+      const path = d.hand.filter((x) => x[3] === n), next = d.hand.find((x) => x[3] > n)?.[0] ?? Infinity, lift = d.lifts.find((l) => l.n === n);
+      const s = path.length > 2 ? scrub(path, rows.filter((r) => r.t > path[0][0] - 1 && r.t < next), ticks.filter((t) => t < next), lift) : null;
+      if (!s) continue;
+      const text = scrubText(s, `TOUCH at ${path[0][0].toFixed(2)}s${lift ? "" : ", still down"}`);
+      d.touches.set(n, text);
+      L.push(...text);
+    }
+  } catch { /* not flushed yet */ }
+  return L;
 }
 /** What the hand passed over in one wing, on the recording's clock (trail.jsonl): the menu finds elements by it. */
 function keepTrail(d: Drive, r: any) {
@@ -1465,7 +1704,7 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
   const d = drive;
   if (!d) return "";
   drive = null;
-  clearTimeout(d.idle);
+  clearTimeout(d.idle); clearInterval(d.tending);
   const cap = d.job.capture;
   let r: any = {};
   // The hand first: it brakes, lets go of anything it holds and stops feeling. Then what it set going plays out
@@ -1494,7 +1733,8 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
     ...probe.map((x) => ({ title: "from inside the app (the probe's report)", text: x, tags: "probe inside app layers declared animation verdict" })),
     { title: "from inside the page (the page probe)", text: pageProbe, tags: "page probe css script long frames console" },
     { title: "your fingers on the trackpad", text: touchesText(cap.dir).join("\n"), tags: "touch fingers trackpad user" },
-    { title: "the hand's touches", text: handTouchesText(cap.dir).join("\n"), tags: "touch fingers trackpad hand" },
+    { title: "misclicks and surprises", text: d.found.join("\n"), tags: "misclick surprise came up popup dialog alert wrong button person would have pressed" },
+    { title: "the hand's touches", text: [...handTouchesText(cap.dir), ...(d.touches.size ? ["", "WHAT EACH ONE CAME TO", ...[...d.touches.values()].flat()] : [])].join("\n"), tags: "touch fingers trackpad hand" },
     ...(d.hands ? [] : [{ title: "the recording", text: final, tags: "command output recording" }]),
   ]);
   const looked = d.hands ? runMenu(cap.dir, d.job.opts) : "";
@@ -1509,6 +1749,7 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
     d.hands
       ? `SESSION ENDED (${why}): ${d.calls} call${d.calls === 1 ? "" : "s"}, ${secs}s · hand at rest at (${Number(r.x ?? 0).toFixed(0)},${Number(r.y ?? 0).toFixed(0)})${back ? ` · ${back}` : ""}${freed ? " · input is the user's again" : ""}`
       : `SESSION ENDED (${why}), ${secs}s watched${back ? ` · ${back}` : ""}.`,
+    d.found.length ? `FOUND WHILE DRIVING (report these):\n${d.found.map((x) => `  ${x}`).join("\n")}` : "",
     d.hands ? `WHAT IT LOOKED LIKE (whole session, recording clock):\n${looked}` : `WHAT IT LOOKED LIKE — ${d.what}:\n${[...final.split("\n").filter((l) => /^(STOPPED|command exit|.*could not analyze)/.test(l)), runMenu(cap.dir, d.job.opts)].join("\n")}`,
     `run: ${runName(cap.dir)} (eye_report {run:"${runName(cap.dir)}"} opens its menu later)`,
     quitLine,
@@ -1525,13 +1766,25 @@ function fingersAt(r: any): string {
   const w = [Math.abs(y) >= 2 ? `${Math.abs(y).toFixed(0)}pt ${y > 0 ? "below" : "above"}` : "", Math.abs(x) >= 2 ? `${Math.abs(x).toFixed(0)}pt ${x > 0 ? "right of" : "left of"}` : ""].filter(Boolean);
   return w.length === 2 ? `${w[0]} and ${w[1]}` : w[0] ?? "back";
 }
+/** Two stretches of one wing as one flight. */
+function joinWings(a: any, b: any): any {
+  return { ...b, t0: a.t0, ms: (b.t0 - a.t0) * 1000 + b.ms, done: a.of + b.done, of: a.of + b.of, path_pt: a.path_pt + b.path_pt, samples: a.samples + b.samples,
+    trail: [...a.trail, ...b.trail], trail_dropped: a.trail_dropped + b.trail_dropped, marks: [...a.marks, ...b.marks.map((m: any) => ({ ...m, i: m.i + a.of }))] };
+}
+/** The state of the thing under the hand, when it has one worth knowing before a press. */
+function stateText(n: any): string {
+  if (!n) return "";
+  const label = n.title ?? n.description ?? n.value;
+  return [n.enabled === false ? "DISABLED" : "", n.selected ? "selected" : "", n.focused ? "has the focus" : "", n.value !== undefined && String(n.value) !== label ? `value ${JSON.stringify(String(n.value).slice(0, 60))}` : "",
+    n.help ? `help ${JSON.stringify(String(n.help).slice(0, 80))}` : ""].filter(Boolean).map((x) => ` · ${x}`).join("");
+}
 /** What one wing did, as the hand lived it: every element it passed over, each press where it happened, where it is now. */
 function wingText(words: string[], r: any, brief = false): string[] {
   const L: string[] = [];
   const secs = (Number(r.ms) / 1000).toFixed(2);
   L.push(r.stopped
-    ? `WING STOPPED at move ${r.done + 1} of ${r.of}${words[r.done] ? ` (${words[r.done]})` : ""}: ${r.stopped}. ${r.done ? `The ${r.done} before it ${r.done === 1 ? "was" : "were"} flown` : "Nothing was flown"}${r.of - r.done - 1 > 0 ? `; the ${r.of - r.done - 1} after it ${r.of - r.done - 1 === 1 ? "was" : "were"} not` : ""}.`
-    : `wing flown whole: ${r.of} move${r.of === 1 ? "" : "s"}, ${secs}s`);
+    ? `WING STOPPED at move ${r.done + 1} of ${r.of}${words[r.done] ? ` (${words[r.done]})` : ""}, why is said above. ${r.done ? `The ${r.done} before it ${r.done === 1 ? "was" : "were"} flown` : "Nothing was flown"}${r.of - r.done - 1 > 0 ? `; the ${r.of - r.done - 1} after it ${r.of - r.done - 1 === 1 ? "was" : "were"} not` : ""}.`
+    : `flown: ${r.of} move${r.of === 1 ? "" : "s"}, ${secs}s`);
   const rows: { t: number; s: string }[] = [];
   for (const s of brief || r.path_pt < 1 ? [] : r.trail ?? []) {
     const still = Math.hypot(s.x1 - s.x0, s.y1 - s.y0) < 1;
@@ -1540,6 +1793,7 @@ function wingText(words: string[], r: any, brief = false): string[] {
   const shownRows = rows.length > 44 ? [...rows.slice(0, 22), { t: rows[22].t, s: `… ${rows.length - 44} more elements crossed …` }, ...rows.slice(-22)] : rows;
   for (const m of r.marks ?? []) {
     if (brief && m.k === "scroll") continue;
+    if (["goal", "after", "cursor"].includes(m.k)) continue;
     shownRows.push({ t: m.t, s: m.k === "note" ? `· ${m.what}` : `● ${m.k === "scroll" ? words[m.i] ?? "scroll" : m.k} at ${pt(m.x, m.y)} on ${m.what}` });
   }
   shownRows.sort((a, b) => a.t - b.t);
@@ -1554,15 +1808,15 @@ function wingText(words: string[], r: any, brief = false): string[] {
   if (r.flying) {
     L.push(`now: still flying ${compassOf(r.course[0], r.course[1])} at ${Number(r.pace).toFixed(0)}pt/s, at ${pt(r.x, r.y)} over ${r.over}${held}. It goes on while you choose the next wing and brakes by itself after ${(Number(r.coast_ms) / 1000).toFixed(1)}s.`);
     if (r.ahead?.length) L.push(`ahead on this line: ${r.ahead.map((a: any) => `${a.label} in ${Number(a.in_pt).toFixed(0)}pt (${(Number(a.in_ms) / 1000).toFixed(2)}s)`).join(" · ")}`);
-  } else L.push(`now: at rest at ${pt(r.x, r.y)} on ${r.over}${fr(r.over_frame ?? undefined)}${held}${r.edge ? " — it ran into the window's edge and stopped there" : ""}`);
+  } else L.push(`now: at rest at ${pt(r.x, r.y)} on ${r.over}${fr(r.over_frame ?? undefined)}${stateText(r.over_is)}${held}${r.edge ? " — it ran into the window's edge and stopped there" : ""}`);
   if (r.capped) L.push(`the fingers kept going for ${Number(r.capped).toFixed(0)}pt and were stopped there (no trackpad is that long)${r.fingers ? "; they are still down" : ""}`);
   if (r.in_sight) L.push(`in sight instead: ${r.in_sight.join(" · ") || "nothing that can be pressed"}`);
   return L;
 }
 
 /** A wait written between two moves of a wing: fingers left on the trackpad must outlast it. */
-const holdFor = (step: any): number => (step?.op === "wait_until" ? (step.timeout_ms ?? 2000) + 300 : step?.op === "assert" ? 300 : 0);
-const stepsMs = (steps: any[] = []) => steps.reduce((t, s) => t + (s.ms ?? 0) + (s.timeout_ms ?? (s.op === "wait_until" ? 2000 : 0)) + (s.hold_ms ?? 0) + 400, 0);
+const holdFor = (step: any): number => (["wait_until", "expect", "gone"].includes(step?.op) ? (step.timeout_ms ?? 2000) + 300 : step?.op === "assert" ? 300 : 0);
+const stepsMs = (steps: any[] = []) => steps.reduce((t, s) => t + (s.ms ?? 0) + (s.timeout_ms ?? (["wait_until", "expect", "gone"].includes(s.op) ? 2000 : 0)) + (s.hold_ms ?? 0) + 400, 0);
 
 /** Open the session: the app (started if asked), the probe inside it, the recording, the lock. "" = open; else why not. */
 async function openDrive(p: any, out: string[]): Promise<string> {
@@ -1614,7 +1868,7 @@ async function openDrive(p: any, out: string[]): Promise<string> {
     if (r.ok) { probeId = r.id; out.push(r.note); }
     else out.push(`no probe: ${r.why}. The session goes on without it: freezes are still found, but the function that blocked is not named (probe:false skips the attempt).`);
   }
-  let rect: Rect, display: number | undefined = p.display, what: string, only: number | undefined, room: number[] | undefined;
+  let rect: Rect, display: number | undefined = p.display, what: string, only: number | undefined, room: number[] | undefined, off = [0, 0];
   if (p.rect) {
     rect = p.rect;
     let ox = 0, oy = 0;
@@ -1623,13 +1877,13 @@ async function openDrive(p: any, out: string[]): Promise<string> {
       const dd = ds.find((x) => (display === undefined ? x.main : x.id === display));
       if (dd) { ox = dd.points.x; oy = dd.points.y; }
     } catch { /* main display, origin 0,0 */ }
-    room = [rect.x + ox, rect.y + oy, rect.w, rect.h];
+    room = [rect.x + ox, rect.y + oy, rect.w, rect.h]; off = [ox, oy];
     if (p.isolate === true && target) only = target.pid;
     what = `${target ? `${target.name}, ` : ""}the region [${rectArg(rect)}]${only ? ", its own windows only" : ""}`;
   } else {
     const w = await windowRect(target!.pid, p.window, p.front ?? !watchOnly);
     if (!w.ok) { await dropProbe(probeId); if (web) closePage(); return unseen(w.error); }
-    rect = w.rect; display ??= w.display;
+    rect = w.rect; display ??= w.display; off = w.origin;
     if (p.isolate !== false) only = target!.pid;
     what = `${target!.name} ${w.what}${only ? ", its own windows only" : w.on_top ? "" : " (not the front window: what covers it is recorded too)"}`;
   }
@@ -1650,6 +1904,9 @@ async function openDrive(p: any, out: string[]): Promise<string> {
     const dark = job.state === "running" ? blind(readLive(job.capture)) : `the capture did not start (${String(job.final ?? "no answer from ScreenCaptureKit in 30s").slice(0, 300)})`;
     if (dark) { job.stopped ??= "not seeing"; job.stopNow(); await dropProbe(probeId); if (web) closePage(); return unseen(`could not watch ${target?.name ?? "the region"} — ${dark}`); }
   }
+  // The screen is remembered from here on, through the lock's countdown: what changes by itself is learned while nobody acts.
+  const eye = { job, bins: [] as Bin[], heard: [] as any[], heardTo: 0, off };
+  const tending = block ? undefined : setInterval(() => tend(drive ?? eye), 50);
   let lock: Lock | undefined;
   if (!watchOnly && !(await coveringLock((idleS + 30) * 1000))) {
     // "Just a sec…" (no countdown) only for one call that opens, acts for under four seconds and ends. Everything
@@ -1660,16 +1917,28 @@ async function openDrive(p: any, out: string[]): Promise<string> {
     lock = (await holdLock(() => startLock(idleS + 30, "tagged", short1 && p.lock_style !== "full" ? "quick" : "full")))!;
     if (lock.waited) out.push(lock.waited);
   }
-  drive = { job, target, window: p.window, hands: !watchOnly, lock, idleS, calls: 0, evAt: 0, what, probe: probeId, web, room, block, hand: [], seenTo: 0 };
+  drive = { ...eye, tending, target, window: p.window, hands: !watchOnly, lock, idleS, calls: 0, evAt: 0, what, probe: probeId, web, room, block, hand: [], lifts: [], touches: new Map(), seenTo: 0,
+    told: [], stale: false, doing: [], wins: [], callAt: 0, found: [] };
+  tend(drive);
   // A hand needs the window in front: it presses only what is in sight. Put back when the session ends.
   if (target && (p.front ?? !watchOnly)) {
     const up = await raiseWindow(target.pid, p.window);
     if (!up.ok) return `${await endDrive("could not bring the window forward")}\nfront: ${up.error}`;
     drive.raised = up;
+    drive.doing.push([machNow(drive), Infinity]);
     if (!up.already_front) out.push(`brought ${fmtWin(up)} forward${up.was_minimized ? " (it was minimized)" : ""}; it goes back where it was when the session ends`);
     await sleep(150);
   }
   if (!watchOnly) {
+    // From here on the hand listens: what the app is like now is what the first press is compared with.
+    const d = drive;
+    if (p.ax !== false) d.look = await lookNow(d);
+    if (!d.look) await knowWindows(d);
+    tend(d);
+    if (d.doing.length) d.doing[0][1] = machNow(d) + 0.15;
+    // At least 0.6s of the app left alone: without it, a clock's next tick would pass for the first press's answer.
+    const alone = () => d.bins.filter((b) => !d.doing.some(([a, z]) => b.t >= a && b.t - 0.05 <= z)).length;
+    for (const end = Date.now() + 900; alone() < 12 && Date.now() < end; await sleep(25)) tend(d);
     out.push(`session open on ${what}${lock ? ` · the user's input is held (${lock.id})` : " · the user's input is held by a lock already running"} · recording ${job.id} → run ${runName(job.capture.dir)}`);
     if (!p.end) p.look ??= true;
     if (web) out.push("a website: aim with on:\"selector or name\" (steps) or el:\"…\" (wing) — found in the page, waited for until visible, enabled, uncovered and at rest; type / key / goto / reload go straight into the page; wait_until {js} checks the page itself; every reply says what the page logged, threw or failed to load");
@@ -1702,67 +1971,68 @@ server.registerTool("eye_drive", {
   title: "Drive an app and see what it looked like: one session, a hand or just eyes",
   // The outline: every word, step and option is spelled out in the manual (skills/the-eye/, served by `guide`).
   description: [
-    "ONE SESSION on an app or a website: its window recorded, the user's input held, a hand on the mouse and (in Debug builds) a probe inside the app. The first call opens it (app, app_path or url), every call may move, end:true closes it and returns WHAT IT LOOKED LIKE for the whole of it, as a menu.",
-    "One call that does everything: eye_drive {app, wing or steps, end:true}.",
-    "TWO WAYS TO MOVE, mixed freely.",
-    `wing: a line of words flown as ONE unbroken motion, things by the name accessibility gives them: wing:'"7" tap "Add" tap "3" tap "Equals" tap settle' · wing:'"Volume" down E 80 rest 200 W 30 up' (a drag). Words: ${WING_WORDS}.`,
-    "steps: exact and repeatable to the millisecond, for measuring and A/B: move, click, down/up, scroll, pinch, rotate, smart_zoom, swipe, press, force_click, wait, wait_until, assert.",
-    "The hand presses only what is in sight and under it; nothing is sent to a window that cannot be seen.",
-    "EVERY REPLY ends with the screen (moving / still), what a viewer noticed during this call and what the app told accessibility; no picture is ever handed over. end:true ends on the session as a MENU (verdict, worst things, one line per section): open and find in it with eye_report.",
-    "ONLY WATCH: hands:false = the USER drives and keeps their input, until end:true or for `seconds`; `command` runs your own driver, watched, with input held.",
-    `THE MANUAL: guide:"wing" (or ${CHAPTERS.slice(1).join(", ")}) returns that chapter and does nothing else. Read wing, fingers, steps or web before the first use of each; a wing that cannot be read is not flown and comes back with its chapter.`,
+    "YOU DRIVE an app or a website, a call at a time: open (app, app_path or url), act as far as you know what comes, READ what each press did, decide the next move, end:true. One session: the window recorded, the user's input held, a hand on the mouse and (Debug builds) a probe inside the app.",
+    "Every reply opens with each press and its answer, then what is NEW SINCE YOUR LAST LOOK. The hand stops at a dead button and at anything that comes up unnamed; what a press is bringing is waited for.",
+    `wing: words flown by a hand, things by the name accessibility gives them: wing:'"Export…" tap' · wing:'"Volume" down E to:"Volume = 50" up'. Words: ${WING_WORDS}.`,
+    "steps: exact and repeatable, for measuring and A/B: move, click, down/up, scroll, pinch, rotate, smart_zoom, swipe, press, force_click, wait, wait_until, assert, expect, gone; on:\"Save\" aims by name.",
+    "end:true returns WHAT IT LOOKED LIKE for the whole session as a MENU: open and find in it with eye_report.",
+    "ONLY WATCH: hands:false (the USER drives) until end:true or for `seconds`; `command` runs your own driver.",
+    `THE MANUAL: guide:"wing" (or ${CHAPTERS.slice(1).join(", ")}) returns that chapter and does nothing else. Read wing, fingers, steps or web before the first use of each.`,
   ].join(" "),
   inputSchema: {
-    guide: z.enum(["overview", ...CHAPTERS]).optional().describe("Return this chapter of the manual and do nothing else: no session, no lock, no queue."),
-    wing: z.string().optional().describe("The motion, as words: one unbroken flight (guide:\"wing\"; two fingers on the trackpad: guide:\"fingers\")."),
+    guide: z.enum(["overview", ...CHAPTERS]).optional().describe("Return this chapter of the manual and do nothing else."),
+    wing: z.string().optional().describe("The next move, as words (guide:\"wing\"; two fingers on the trackpad: guide:\"fingers\")."),
     steps: z.array(stepSchema).max(60).optional().describe("Exact steps (guide:\"steps\"). Run after `wing` when both are given."),
-    app: z.union([z.string(), z.number()]).optional().describe("The app (name or pid). Needed on the call that opens the session; the session keeps it."),
-    url: z.string().optional().describe("A WEBSITE instead of an app, in the eye's own Chromium-family browser: localhost:3000, a file path or any URL (guide:\"web\")."),
+    app: z.union([z.string(), z.number()]).optional().describe("The app (name or pid), on the call that opens the session."),
+    url: z.string().optional().describe("A WEBSITE instead of an app, in the eye's own browser: localhost:3000, a file path or any URL (guide:\"web\")."),
     viewport: z.object({ w: z.number().int().min(200).max(8000), h: z.number().int().min(150).max(8000) }).optional().describe("url: the page's viewport in CSS px."),
     reload: z.boolean().optional().describe("url: load it afresh."),
     browser: z.string().optional().describe("url: \"chrome\", \"chromium\", \"brave\", \"edge\" or a path to the .app."),
-    app_path: z.string().optional().describe("The .app to start when no copy of it runs, e.g. the build you just made."),
+    app_path: z.string().optional().describe("The .app to start when no copy runs, e.g. your build."),
     window: z.string().optional().describe("Which of the app's windows (title substring). Default its main window."),
     rect: rectSchema.optional().describe("Watch this display-local region instead of the app's window."),
     display: z.number().int().optional().describe("Display of `rect` (default main)."),
-    hands: z.union([z.boolean(), z.literal("mine")]).optional().describe("Who moves things, which also decides the lock. true (default): the-eye's hand, the user's input held. \"mine\": your own driver, input held. false: the USER moves them, input stays theirs."),
+    hands: z.union([z.boolean(), z.literal("mine")]).optional().describe("Who moves things. true (default): the-eye's hand, the user's input held. \"mine\": your own driver, input held. false: the USER, input stays theirs."),
     seconds: z.number().positive().max(600).optional().describe("Only watch, for this long, then return the report (implies hands:false)."),
-    command: z.string().optional().describe("Only watch while this shell command (your driver) runs, with input held, then return its output and the report."),
+    command: z.string().optional().describe("Only watch while this shell command runs, input held, then return its output and the report."),
     cwd: z.string().optional(),
     pre_ms: z.number().optional().describe("command: record this long before it (default 500)."),
     post_ms: z.number().optional().describe("command: and after it (default 1000)."),
     timeout_s: z.number().positive().max(600).optional().describe("command: kill it after this (default 300)."),
-    max_seconds: z.number().positive().max(600).optional().describe("The recording stops by itself after this (default 600 with a hand, 300 watching)."),
-    end: z.boolean().optional().describe("End the session after this call: let go, free the user's input, report what the whole of it looked like."),
-    quit: z.boolean().optional().describe("Quit the app: with end, after the report; alone with `app`, right away. The user is asked first when the copy may be theirs."),
+    max_seconds: z.number().positive().max(600).optional().describe("The recording stops by itself after this (600 with a hand, 300 watching)."),
+    end: z.boolean().optional().describe("End the session after this call: free the user's input, report on the whole of it."),
+    quit: z.boolean().optional().describe("Quit the app: with end, after the report; alone with `app`, right away."),
     ask: z.string().min(1).max(QUESTION_MAX).optional().describe(`Put a yes/no to the person at the machine before something they may mind (at most ${QUESTION_MAX} characters; unanswered after ${ASK_SECONDS}s = yes). Returns the answer; nothing else in the call is done.`),
     probe: z.preprocess(looseProbe, z.union([z.boolean(), z.literal("xcode"), z.object({
       match: z.array(z.string()).optional(), watch: z.array(z.string()).optional(),
       full_walk: z.boolean().optional(), max_layers: z.number().int().positive().optional(),
     })]).optional()).describe("The probe inside the app goes in by itself. false = don't try (cleanest fps) · true = try again · {match, watch} = choose layers · \"xcode\" = the app runs under Xcode's debugger (guide:\"measure\")."),
-    look: z.boolean().optional().describe("Also show the app's element tree as it is now (shown by itself when a session with a hand opens)."),
+    look: z.boolean().optional().describe("Also show the element tree as it is now (shown by itself when a session opens)."),
     speed: z.number().min(20).max(4000).optional().describe("wing: pace in points per second (default 700)."),
-    coast_ms: z.number().min(0).max(10000).optional().describe("wing: how long a hand left flying keeps going after the reply (default 1500)."),
-    hold_ms: z.number().min(0).max(60000).optional().describe("wing: how long two fingers left down stay down after the reply (default 20000)."),
+    coast_ms: z.number().min(0).max(10000).optional().describe("wing: how long a hand left flying goes on after the reply (default 1500)."),
+    hold_ms: z.number().min(0).max(60000).optional().describe("wing: how long fingers left down stay down after the reply (default 20000)."),
     brief: z.boolean().optional().describe("The short reply (default while two fingers are down)."),
     scroll_zones: z.array(rectSchema).optional().describe("steps: extra screen rects where scrolling is allowed. Kept for the session."),
     idle_s: z.number().min(3).max(300).optional().describe("A session with a hand ends by itself after this long without a call (default 30)."),
-    front: z.boolean().optional().describe("false = do not bring the window forward (default: forward with a hand, and put back at the end)."),
-    lock_style: z.enum(["full", "quick"]).optional().describe("full = always the 3·2·1 warning. Default: the small pill for one call under 4s with end:true, else the warning."),
+    front: z.boolean().optional().describe("false = do not bring the window forward (with a hand it is, and put back at the end)."),
+    lock_style: z.enum(["full", "quick"]).optional().describe("full = always the 3·2·1 warning. Default: a small pill for one call under 4s with end:true."),
     label: z.string().optional().describe("Name of the recording (run folder, reports)."),
     isolate: z.boolean().optional().describe("Record the app's own windows alone (default true on a window)."),
     events: z.boolean().optional().describe("false = do not listen to what the app tells accessibility."),
     root: z.boolean().optional().describe("false = no dtrace / powermetrics beside the recording."),
     fps: z.number().optional(),
     profile: z.union([z.boolean(), profileSchema]).optional().describe("true = also record Instruments (Time Profiler + Hitches) for eye_report view:'explain'."),
-    ax: z.boolean().optional().describe("false = do not read the element under the pointer (it costs the app frame time; for final fps numbers)."),
+    ax: z.boolean().optional().describe("false = ask the app nothing through accessibility (it costs frame time; for final fps numbers)."),
     tree: treeSchema.optional().describe("Only watching: the element tree of the observed windows at start."),
     duplicates: z.enum(["ask", "quit_others", "relaunch", "allow"]).optional().describe(duplicatesSchemaDescription),
     ...analysisOpts,
   },
-}, driving((p: any) => (p.guide ? null : "eye_drive"), fail, async (p): Promise<any> => {
+}, driving((p: any) => (p.guide || tooFar(p) ? null : "eye_drive"), fail, async (p): Promise<any> => {
   // The manual: read-only, so it neither waits for the turn nor touches an open session.
   if (p.guide) return text(chapter(p.guide));
+  // Nor does a call that plans past what its writer has seen: it is handed back with the part that may be sent.
+  const far = tooFar(p);
+  if (far) return fail(far);
   if (p.ask) {
     const r = await ask(p.ask);
     return typeof r === "string" ? fail(`not asked — ${r}`) : text(sayReply(cleanQuestion(p.ask), r));
@@ -1826,10 +2096,10 @@ server.registerTool("eye_drive", {
     return done();
   }
   // A session that only watches may still wait on the screen and check it: those steps send nothing.
-  const passive = !p.wing?.trim() && (p.steps ?? []).every((x: any) => ["wait", "wait_until", "assert"].includes(x.op));
+  const passive = !p.wing?.trim() && (p.steps ?? []).every((x: any) => PASSIVE_STEPS.has(x.op));
   if (acting && !d.hands && !passive) {
     rearm();
-    out.push("NOT RUN, nothing was sent: this session only watches (hands:false), so only wait, wait_until and assert steps run in it. End it and open one without hands:false to move things.");
+    out.push("NOT RUN, nothing was sent: this session only watches (hands:false), so only wait, wait_until, assert, expect and gone steps run in it. End it and open one without hands:false to move things.");
     return done(true);
   }
   if (acting || p.look) {
@@ -1851,25 +2121,38 @@ server.registerTool("eye_drive", {
       return done(true);
     };
     const exact = (steps: any[], brief: true | "word") => actSteps({ steps, id: d.job.id, ax: p.ax ?? true, scroll_zones: (d.zones = p.scroll_zones ?? d.zones), label: p.label, brief }, d.target!, front);
-    let halted = false, last: any = null;
+    let halted = false, last: any = null, unanswered = "", why0 = "", undone: string[] = [];
+    const lead = out.length; // what the presses did goes above how the hand got there
+    let told = 0;
+    d.told = [];
+    d.callAt = machNow(d);
     const plots: any[] = [];
     if (p.hold_ms) d.holdMs = p.hold_ms;
     if (p.wing?.trim()) {
       const w = parseWing(p.wing);
       if ("error" in w) { rearm(); out.push(w.error); return done(true); }
-      // The wing in stretches: what the hand flies in one motion, and the exact words between (a gesture, a wait on the screen).
-      const parts: { moves: any[]; words: string[]; step?: any }[] = [];
-      w.moves.forEach((m, i) => {
-        if (m.k === "exact") parts.push({ moves: [], words: [w.words[i]], step: m.step });
-        else if (parts.length && !parts[parts.length - 1].step) { parts[parts.length - 1].moves.push(m); parts[parts.length - 1].words.push(w.words[i]); }
-        else parts.push({ moves: [m], words: [w.words[i]] });
-      });
+      // The wing in stretches: what the hand flies in one motion, the exact words between (a gesture, a wait on the
+      // screen), and a cut after every press: what follows it is flown once the press was answered.
+      const parts = stretches(w.moves, w.words);
+      // Stretches flown one after another are one flight in the reply.
+      let flown: { words: string[]; r: any } | null = null;
+      const landed = () => {
+        if (flown) out.push(...wingText(flown.words, flown.r, p.brief ?? !!flown.r.fingers));
+        if (flown?.r.blind) out.push(`⚠ NOT SEEING: ${flown.r.blind}. The hand braked where it was; what the last moves did was not watched.`);
+        flown = null;
+      };
       for (const [n, part] of parts.entries()) {
+        if (!part.step && acts(part)) {
+          const why = await settleOwed(d, reaches(part));
+          if (d.taken) return tookIt();
+          if (why) { unanswered = why; undone = parts.slice(n).flatMap((x) => x.words); halted = true; break; }
+        }
         if (part.step) {
+          landed();
           const t = String((await exact([{ ...part.step, note: part.words[0] }], "word")).content[0].text);
           out.push(t);
           if (d.taken) return tookIt();
-          if (/^STOPPED — /m.test(t)) halted = true;
+          if (/^STOPPED — /m.test(t)) { halted = true; undone = parts.slice(n + 1).flatMap((x) => x.words); }
         } else {
           const room = await driveRoom(d);
           let noTouch = "";
@@ -1881,29 +2164,40 @@ server.registerTool("eye_drive", {
           if (noTouch) { rearm(); out.push(`NOT FLOWN: ${noTouch}.`); return done(true); }
           if ("error" in room) { out.push(`NOT FLOWN, nothing was sent: ${room.error}.`, await endDrive("the window is not there to be seen")); return done(true); }
           const r = await actorSend({ op: "wing", moves: part.moves, pid: d.target!.pid, require_pid: d.target!.pid, bounds: room.bounds,
-            live: liveFile(cap), fresh: fresh && n === 0, speed: p.speed, coast_ms: (p.coast_ms ?? 1500) + holdFor(parts[n + 1]?.step), hold_ms: (d.holdMs ?? 20_000) + holdFor(parts[n + 1]?.step), max_ms: 30_000 }, 35_000);
+            live: liveFile(cap), ticks: probeTicks() ?? undefined, known: d.wins, fresh: fresh && n === 0, speed: p.speed, coast_ms: (p.coast_ms ?? 1500) + holdFor(parts[n + 1]?.step), hold_ms: (d.holdMs ?? 20_000) + holdFor(parts[n + 1]?.step), max_ms: 30_000 }, 35_000);
           if (!r.ok) { rearm(); out.push(`the hand did not answer: ${r.error}`); return done(true); }
           if (d.taken || r.taken) return tookIt();
           for (const m of r.marks ?? []) {
-            if (m.k === "note") continue;
+            if (["note", "goal", "after", "cursor"].includes(m.k)) continue;
             const op = /^tap|right-tap/.test(m.k) ? "click" : m.k;
             try { appendFileSync(join(cap.dir, "actions.jsonl"), JSON.stringify({ wall0: m.wall0, wall1: m.wall1, op, note: /"([^"]+)"/.exec(String(m.what))?.[1] ?? String(m.what), x: m.x, y: m.y, ok: true }) + "\n"); } catch { /* run dir gone */ }
           }
           last = r;
+          if (part.moves.some((x) => ["scroll", "fingers", "down", "up"].includes(x.k))) d.doing.push([Number(r.t0), Number(r.t0) + Number(r.ms) / 1000 + 1.5]);
           keepTouch(d, r);
           keepTrail(d, r);
           plots.push(...(r.plots ?? []));
-          out.push(...wingText(part.words, r, p.brief ?? !!r.fingers));
-          if (r.blind) out.push(`⚠ NOT SEEING: ${r.blind}. The hand braked where it was; what the last moves did was not watched.`);
+          flown = flown ? { words: [...flown.words, ...part.words], r: joinWings(flown.r, r) } : { words: part.words, r };
           flying = !!r.flying;
-          if (r.stopped) halted = true;
+          d.wins.push(...(r.met ?? []));
+          misclicks(d, r);
+          for (const s of r.showed ?? []) d.told.push(`· ${s} showed meanwhile`);
+          for (const m of r.marks ?? []) if (m.k === "goal") d.told.push(`● ${part.words[m.i]} → ${m.what}`); else if (m.k === "after") d.told.push(`  let go: ${m.what}`); else if (m.k === "cursor") d.told.push(`· the cursor there was ${m.what}`);
+          if (r.stopped) {
+            halted = true;
+            why0 = r.surprise ? surprised(d, r.surprise) : `${String(r.stopped).replace(/^./, (x: string) => x.toUpperCase())}.`;
+            // What it was in the middle of was not done either; what it had done before that was.
+            undone = [...part.words.slice(r.done), ...parts.slice(n + 1).flatMap((x) => x.words)];
+          } else if (part.press) {
+            const s = part.moves.findLast((x: any) => ["tap", "up", "scroll"].includes(x.k)), anyway = !!part.moves.find((x: any) => x.anyway);
+            const m = (r.marks ?? []).filter((x: any) => (s?.k === "scroll" ? x.k === "scroll" : /tap|^up$/.test(x.k))).pop();
+            if (m && s?.k === "scroll") oweScroll(d, part.words[m.i] ?? "scroll", Number(m.from ?? r.t0), m.x, m.y, anyway);
+            else if (m) await owe(d, m.k, m, anyway, p.ax !== false);
+          }
         }
-        if (halted) {
-          const rest = parts.slice(n + 1).flatMap((x) => x.words);
-          if (rest.length) out.push(`not flown after that: ${rest.join(" ")}`);
-          break;
-        }
+        if (halted) break;
       }
+      landed();
     }
     if (p.steps?.length) {
       if (halted) out.push(`steps NOT RUN: the wing before them stopped (${p.steps.length} step${p.steps.length === 1 ? "" : "s"} not sent)`);
@@ -1915,15 +2209,51 @@ server.registerTool("eye_drive", {
     }
     // Fingers left down keep going: the screen is not waited for, and the reply is the short one unless asked otherwise.
     const down = !!last?.fingers && !p.steps?.length, brief = p.brief ?? down;
+    // The last press of the call owes its answer too.
+    const late = await settleOwed(d);
+    if (d.taken) return tookIt();
     // Whatever this set going plays out a moment before the screen is read (a hand left flying is not waited for).
     if (!flying && !down) for (let still = 0, end = Date.now() + 600; still < 3 && Date.now() < end; await sleep(50)) still = readLive(cap)?.moving ? 0 : still + 1;
+    // First what came of it: each press and its answer, where the hand stopped and why, what is different now.
+    {
+      const L = [...d.told];
+      if (unanswered) L.push(`STOPPED THERE, at rest where it pressed. ${unanswered}`);
+      if (why0) L.push(`STOPPED: ${why0}${last?.held?.length ? ` It is HOLDING the ${last.held.join(" and ")} button: go on from there, or let go with "up".` : last?.fingers ? ` The two fingers are STILL ON the trackpad, ${fingersAt(last)} where they landed: go on from there, go back (fingers back), or let go (lift), which decides it.` : ""}`);
+      if (undone.length) L.push(`NOT DONE: ${undone.join(" ")}`);
+      if (last?.surprise) L.push("That is news: say what came up. Then decide from what is there now, by the names below.");
+      else if (unanswered || late) L.push("Decide from what is there now: do what it needs first, press something else, or write `tap anyway` for a press that has nothing to show (a Copy button).");
+      if (!down && !flying && !last?.held?.length && last && !last.stopped && p.ax !== false && !d.told.some((x) => x.startsWith("●"))) {
+        // It only went there: does the thing answer the pointer at all?
+        const f = last.over_frame, seg = (last.trail ?? []).filter((x: any) => x.label === last.over).pop(), role = String(last.over_is?.role ?? "");
+        if (f && seg && /Button|Link|MenuItem|CheckBox|Radio|Tab|Cell|Slider|Switch/.test(role)) {
+          tend(d);
+          const lit = d.bins.find((b) => b.t > seg.t && b.at.some((q) => q[0] >= f[0] - 10 && q[1] >= f[1] - 10 && q[2] <= f[0] + f[2] + 10 && q[3] <= f[1] + f[3] + 10));
+          L.push(lit ? `· ${last.over} answers the pointer: it changed ${Math.max(0, (lit.t - seg.t) * 1000).toFixed(0)}ms after the hand came` : `· ${last.over} does not answer the pointer: nothing on it changed when the hand came`);
+        }
+      }
+      if (!down && !flying && p.ax !== false) {
+        const now = await lookNow(d);
+        if (now && d.look) {
+          const all = diffLook(d.look, now), df = withoutAmbient(all, ambient(d, machNow(d))), r = await driveRoom(d), room = "bounds" in r ? r.bounds : undefined;
+          L.push(isEmpty(df) ? `since your last look: the same windows and the same controls${df.partial ? " (the app has more of them than one look takes in)" : ""}`
+            : `NEW SINCE YOUR LAST LOOK (+ came, ~ changed, − went)${df.partial ? ", windows and popups only: the app has more in it than one look takes in" : ""}:\n${diffText(df, room).map((x) => `  ${x}`).join("\n")}`);
+        }
+        if (now) { d.look = now; d.stale = false; }
+      } else if (p.ax === false) await knowWindows(d);
+      out.splice(lead, 0, ...L);
+      told = L.length;
+    }
     // What the fingers kept doing while nobody was steering belongs to this reply too.
     const since = d.seenTo ? Math.min(d.seenTo, seenFrom) : seenFrom;
     const liveNow = readLive(cap);
     const nowT = Math.max(Number(liveNow?.t ?? seenFrom), last && liveNow?.t0_mach ? Number(last.t0) + Number(last.ms) / 1000 - Number(liveNow.t0_mach) : 0);
     const drawn = d.hand.filter((x) => x[0] >= since - 0.02), touchNo = drawn.length ? drawn[drawn.length - 1][3] : -1;
     const stroke = drawn.filter((x) => x[3] === touchNo);
-    if (stroke.length > 2) out.push(`the fingers ${d.seenTo ? "since the last reply" : "in this call"}: ${touchLine(stroke)}`);
+    // A touch that pulled something says what the thing made of it; one that waves, stirs or plays says how it moved.
+    const kept = !!last?.playing || plots.some((x) => x.k !== "pop") || /^(waving|stirring|roaming|playing)/.test(String(last?.doing ?? "")), touched = kept ? [] : (await seenUpTo(d, (stroke[stroke.length - 1]?.[0] ?? 0) + 0.08), touchesSince(d, since));
+    if (touched.length) out.splice(lead + told, 0, ...touched);
+    else if (stroke.length > 2) out.push(`the fingers ${d.seenTo ? "since the last reply" : "in this call"}: ${touchLine(stroke)}`);
+    if (last?.wide) out.push(`that touch went ${last.wide.map((v: number) => v.toFixed(0)).join("×")}pt: wider than a trackpad is (560×500 is the widest a person's touch went here). A person lifts and lands again.`);
     if (last) out.push(...plotsText(d, { ...last, plots }));
     if (brief && !(p.end && d.calls <= 1)) {
       out.push(reachLine(d.job, since, nowT));
@@ -1950,6 +2280,7 @@ server.registerTool("eye_drive", {
     d.seenTo = down ? nowT : 0;
     if (!p.end) out.push(`so far, as a menu: eye_report {} · {find:"…"} · {open:"N1"}`);
   }
+  if (p.look && !acting && d.hands && p.ax !== false) { d.look = await lookNow(d); d.stale = false; }
   if (p.look && d.web) {
     out.push(`in the page now (screen points):\n${capLines(await pageTree(120), 90, "eye_inspect {page:true} shows all of it")}`);
   } else if (p.look) {
@@ -1966,6 +2297,8 @@ server.registerTool("eye_drive", {
   }
   return done();
 }));
+/** The one rule about a call's words (course.ts). THE_EYE_COURSES=1 is the user's switch. */
+const tooFar = (p: any): string | null => (process.env.THE_EYE_COURSES === "1" ? null : course(p));
 function idleOut() {
   const s = drive?.idleS;
   endDrive(`no call came for ${s}s`).then((t) => { driveEnded = `(the previous session was not ended by you)\n${t}`; }).catch(() => {});

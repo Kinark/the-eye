@@ -36,7 +36,8 @@ Never hold the lock while the user should be acting: use `hands:false`.
 
 Only watching:
 
-- `hands:false` stays open until `end:true`. Passive steps (`wait`, `wait_until`, `assert`) run in it.
+- `hands:false` stays open until `end:true`. Passive steps (`wait`, `wait_until`, `assert`, `expect`, `gone`)
+  run in it.
 - `seconds: N` records that long and returns the report (implies `hands:false`).
 - `command: "…"` runs your driver with `/bin/zsh -lc` (`cwd` to place it), with input held, and returns its output
   and the report. It gets `THE_EYE_LIVE`, `THE_EYE_RECT` and `THE_EYE_RUN_DIR`. `pre_ms` (500) and `post_ms` (1000)

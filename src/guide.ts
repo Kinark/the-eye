@@ -14,9 +14,11 @@ const DIR = join(ROOT, "skills", "the-eye");
 export const CHAPTERS = ["wing", "fingers", "steps", "web", "reply", "session", "measure"] as const;
 export type Chapter = (typeof CHAPTERS)[number];
 
-/** SKILL.md without its front matter, its paths made real: the guide an agent gets on connect. */
+/** SKILL.md without its front matter and its last word to whoever loaded the skill, its paths made real: the guide an agent gets on connect. */
 export function overview(): string {
   return readFileSync(join(DIR, "SKILL.md"), "utf8").replace(/^---\n[\s\S]*?\n---\n/, "")
+    // What only makes sense to someone who has just opened the skill stays in the file.
+    .replace(/\n<!-- skill only -->[\s\S]*?<!-- \/skill only -->/g, "")
     .replaceAll("${CLAUDE_SKILL_DIR}/../..", ROOT).trim();
 }
 

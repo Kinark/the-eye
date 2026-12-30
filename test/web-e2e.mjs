@@ -31,12 +31,13 @@ const want = (what, ok) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if 
 
 try {
   const a = await call("eye_drive", { url, viewport: { w: 900, h: 600 }, label: "web-e2e",
-    wing: 'el:"Move the box" tap settle el:"Block" tap settle el:"Break" tap rest 200',
+    wing: 'el:"Move the box" tap settle el:"Block" tap anyway settle el:"Break" tap anyway rest 200',
     steps: [{ op: "type", text: "Ada", on: "Your name" }, { op: "assert", js: "document.getElementById('name').value === 'Ada'" },
       { op: "wait_until", js: "document.getElementById('box').classList.contains('moved')", timeout_ms: 500 }],
     end: true });
   want("the session opened on the page and ran", !a.err && /SESSION ENDED/.test(a.t));
   want("the real hand pressed the button found in the page", /button #move "Move the box"/.test(a.t));
+  want("the box moving is the answer, a button only taking the focus is not", /● tap StaticText "Move the box" [^\n]*→ answered/.test(a.t) && /"Block"[^\n]*\(anyway\)/.test(a.t));
   want("the typed value is there (assert js held)", !/not satisfied/.test(a.t) && /typed 3 characters into #name/.test(a.t));
   // The session ends in a menu: what is inside the page is one find and one open away, as an agent would read it.
   want("the session ends in a menu", /MENU \(/.test(a.t) && /^run: /m.test(a.t));
