@@ -18,7 +18,7 @@ hero();
 puck();
 corner();
 outside();
-replay().catch((e) => { document.getElementById("replay-report").textContent = `The recording did not load: ${e.message}. Is the page served by bun run show-off?`; });
+replay().catch((e) => { document.getElementById("replay-report").textContent = `The recording did not load: ${e.message}.`; });
 
 // The install line runs the repo straight from GitHub; as a plugin it is two lines. The server's answer says what each
 // chapter of the manual costs to read, off the disk.
@@ -30,7 +30,7 @@ const HOW = {
 const showHow = () => { const h = HOW[new FormData(how).get("how")]; cmd.textContent = h.text; cmdNote.textContent = h.note; };
 how.addEventListener("input", showHow);
 how.addEventListener("submit", (e) => e.preventDefault());
-fetch("/config.json").then((r) => r.json()).then((c) => {
+fetch("config.json").then((r) => r.json()).then((c) => {
   for (const el of document.querySelectorAll("[data-chapter]")) {
     const n = c.manual?.[el.dataset.chapter];
     if (n) el.textContent = n.toLocaleString("en-US");

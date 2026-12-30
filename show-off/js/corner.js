@@ -1,6 +1,6 @@
 // Draw a corner, and let the-eye's own corner reader (src/still.ts, served as /lib/still.js) say what it is. The reader
 // only gets pixels: the same call the server makes on a window that is holding still.
-import { readCorner } from "/lib/still.js";
+import { readCorner } from "../lib/still.js";
 import { squirclePath } from "./squircle.js";
 
 const $ = (id) => document.getElementById(id);

@@ -1,6 +1,7 @@
 # show-off: design system
 
 The page that shows what the-eye does, by doing it to itself. `bun run show-off` serves it; nothing is built.
+`bun run show-off build <dir>` writes what the server would answer to files, for https://kinark.github.io/the-eye/.
 
 ## Theses
 
@@ -58,7 +59,7 @@ when the page loads, so they are never typed in.
 ## Websites too (`js/outside.js`)
 
 The section where the page says who is watching it. One plate (`--panel`, radius 40): the call on a `--black` inset
-with the address the page is really served from (`location.host`), and beside it two readings in the fit section's
+with the address the page is really served from (host and path), and beside it two readings in the fit section's
 form. "From inside" is the page's own meter. "From outside" is true or it says nothing is there: a website session
 puts `src/eye-page.js` into the page before the page's scripts, and that probe leaves `window.__eye`. The page reads
 the probe's own books (`els.size` named, `track.size` followed, `off`) four times a second.

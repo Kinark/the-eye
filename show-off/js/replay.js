@@ -8,8 +8,8 @@ const $ = (id) => document.getElementById(id);
 
 export async function replay() {
   const [data, text] = await Promise.all([
-    fetch("/data/open.json").then((r) => r.json()),
-    fetch("/data/open-report.txt").then((r) => r.text()),
+    fetch("data/open.json").then((r) => r.json()),
+    fetch("data/open-report.txt").then((r) => r.text()),
   ]);
   const stage = $("replay-canvas"), line = $("timeline"), play = $("play"), slow = $("slow");
   const rest = data.frames[data.frames.length - 1];

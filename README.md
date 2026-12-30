@@ -918,6 +918,8 @@ the input lock.
 
 ## The show-off page
 
+Online at https://kinark.github.io/the-eye/, or from a checkout:
+
 ```
 bun run show-off
 ```
@@ -928,6 +930,11 @@ logs its own frames and reports on itself, fits a puck you fling with `src/physi
 pointed at: its "Websites too" section carries the call (`eye_drive {url:"localhost:4173", …}`) and says, from
 `window.__eye`, whether the eye's page probe is inside it right now. No build step, no dependencies; design
 notes are in `show-off/MASTER.md`.
+
+The online copy is the `gh-pages` branch, which holds only what `bun run show-off build <dir>` writes: every answer of
+the server as a file. It does not follow `main` by itself: after a change to the page, `src/physics.ts`, `src/still.ts`
+or the manual, build again and push the folder's contents to that branch. The page's own paths are relative, because
+it is served from `/the-eye/` there.
 
 ## Example
 

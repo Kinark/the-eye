@@ -32,7 +32,8 @@ export function outside() {
   const call = $("self-call"), copy = $("self-copy"), inside = $("inside"), out = $("outside");
 
   // The call carries the address this page is really served from.
-  call.textContent = `eye_drive {\n  url: "${location.host}",\n  wing: 'el:"Send it across" tap settle',\n  end: true\n}`;
+  const address = (location.host + location.pathname).replace(/\/$/, "");
+  call.textContent = `eye_drive {\n  url: "${address}",\n  wing: 'el:"Send it across" tap settle',\n  end: true\n}`;
   let back = 0;
   copy.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(call.textContent); copy.textContent = "Copied"; notice(`on your clipboard, ${call.textContent.length} characters`); }

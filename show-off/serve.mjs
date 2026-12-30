@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 // `bun run show-off`: serves the show-off page. No dependencies, no build step.
+// `bun run show-off build <dir>`: writes the same answers to a folder, for a host that only has files (GitHub Pages).
 // The page runs the-eye's own fitter and corner reader: /lib/*.js is src/*.ts with the types stripped, on request.
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +25,7 @@ async function respond(url) {
     // The manual's chapters as they are on disk right now: the page prints what each one costs an agent to read.
     const manual = {};
     for (const name of CHAPTERS) manual[name] = (await readFile(join(repo, "skills", "the-eye", `${name}.md`), "utf8").catch(() => "")).length;
-    return [200, TYPES[".json"], JSON.stringify({ repo, bun: Bun.version, manual })];
+    return [200, TYPES[".json"], JSON.stringify({ manual })];
   }
   const lib = path.match(/^\/lib\/(\w+)\.js$/);
   if (lib && LIB.has(lib[1])) {
@@ -58,4 +59,22 @@ server.on("listening", () => {
   console.log(`the-eye show-off  →  ${url}   (Ctrl+C to stop · SHOW_OFF_OPEN=0 to not open a browser · PORT=n to choose the port)`);
   if (process.env.SHOW_OFF_OPEN !== "0" && process.platform === "darwin") spawn("/usr/bin/open", [url], { stdio: "ignore", detached: true }).unref();
 });
-server.listen(port, "127.0.0.1");
+
+/** Every address the server answers, written to a file of the same name. */
+async function build(dir) {
+  const paths = ["config.json", ...[...LIB].map((n) => `lib/${n}.js`), ...await readdir(here, { recursive: true })];
+  for (const path of paths) {
+    const answer = await respond(`/${path.split(sep).join("/")}`).catch((e) => { if (e?.code !== "EISDIR") throw e; });
+    if (answer?.[0] !== 200) continue; // a folder, or a file the server does not hand out either
+    const file = join(dir, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, answer[2]);
+    console.log(path);
+  }
+  await writeFile(join(dir, ".nojekyll"), ""); // GitHub Pages: serve the files as they are
+}
+
+if (process.argv[2] === "build") {
+  if (!process.argv[3]) { console.error("usage: bun run show-off build <dir>"); process.exit(1); }
+  await build(resolve(process.argv[3]));
+} else server.listen(port, "127.0.0.1");

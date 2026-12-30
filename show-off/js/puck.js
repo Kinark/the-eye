@@ -2,7 +2,7 @@
 // /lib/physics.js is src/physics.ts with its types stripped: the same springValue() draws the motion here that the
 // fitter uses to recognise it, and the fit itself runs in a worker so it cannot cost this page a frame.
 import { onFrame, period } from "./meter.js";
-import { springValue, bezierValue } from "/lib/physics.js";
+import { springValue, bezierValue } from "../lib/physics.js";
 import { Spring, QUICK, reduceMotion } from "./spring.js";
 import { gaze } from "./witness.js";
 
@@ -13,7 +13,7 @@ export function puck() {
   const stage = document.querySelector(".fit-stage"), el = $("puck"), trail = $("trail"), note = $("fit-note");
   const form = $("engine"), declared = $("declared"), fitted = $("fitted"), send = $("send");
   const ctx = trail.getContext("2d");
-  const worker = new Worker("/js/fit-worker.js", { type: "module" });
+  const worker = new Worker(new URL("fit-worker.js", import.meta.url), { type: "module" });
 
   let lo = PAD, hi = 600, x = PAD, w = 0, h = 0, dpr = 1;
   let held = null;   // { dx, pts: [[t, x] …] } while a pointer has it

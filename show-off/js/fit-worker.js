@@ -1,5 +1,5 @@
 // The fit runs here, off the main thread: this page is being watched, and a fit takes longer than a frame.
-import { fitMotion, formatFit } from "/lib/physics.js";
+import { fitMotion, formatFit } from "../lib/physics.js";
 
 onmessage = (e) => {
   const { id, samples, period } = e.data, t0 = performance.now();
