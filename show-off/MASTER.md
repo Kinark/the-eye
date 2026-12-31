@@ -1,7 +1,7 @@
 # show-off: design system
 
 The page that shows what the-eye does, by doing it to itself. `bun run show-off` serves it; nothing is built.
-`bun run show-off build <dir>` writes what the server would answer to files, for https://kinark.github.io/the-eye/.
+`bun run show-off build <dir>` writes what the server would answer to files, for https://eye.kinark.com.
 
 ## Theses
 
@@ -76,8 +76,17 @@ Nothing here imitates the-eye. No drawn pointer, no canned reply: with no probe 
 
 ## Install
 
-Two ways, on the house segmented control: the MCP line that runs the repo from GitHub (`bunx --bun github:Kinark/the-eye`), or the two plugin commands.
-The plate keeps the taller height, so nothing under it moves on the switch. The text swaps; nothing crossfades.
+Two ways, on the house segmented control: the MCP line that runs the repo from GitHub (`bunx --bun github:Kinark/the-eye`), or the two plugin commands,
+each with its own copy button because Claude Code takes one at a time. Both lists lie in one grid cell and one shows, so
+the plate is as tall as the taller and nothing under it moves on the switch. Nothing crossfades.
+
+## The iris (`js/iris-gl.js`)
+
+Strands between pupil and rim, one WebGL 2 fragment shader, drawn into the 2D canvas under the lids. It is given the
+pupil's place and width and the freeze's wash, and no time: the strands stretch when the pupil tightens and lean when it
+looks away, so the breathing stays the page's one ambient loop and Reduce Motion is a still picture. Greys only, their
+average is `--stage` (measured: 128 of 255); orange only as the wash of a freeze. No WebGL: the flat disc. 1.4ms a frame
+at 855px on an M4 Max, GPU included.
 
 ## The witness (`js/witness.js`)
 
@@ -133,5 +142,5 @@ puck on stage 3.8:1 (a graphic, not text).
 ## Files
 
 `serve.mjs` server · `index.html` · `style.css` · `js/meter.js` frame log · `js/spring.js` · `js/squircle.js` ·
-`js/iris.js` hero eye · `js/witness.js` what the page notices about the visitor · `js/hero.js` freeze and verdict · `js/puck.js` + `js/fit-worker.js` fling and fit ·
+`js/iris.js` + `js/iris-gl.js` hero eye · `js/witness.js` what the page notices about the visitor · `js/hero.js` freeze and verdict · `js/puck.js` + `js/fit-worker.js` fling and fit ·
 `js/replay.js` + `js/replay-draw.js` recording · `js/corner.js` corner reader · `js/outside.js` who is watching the page · `data/` the recording.

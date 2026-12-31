@@ -214,10 +214,14 @@ section { padding: var(--s9) 0; }
 
 /* ---- install --------------------------------------------------------------------------------------------------- */
 .install h2 { margin-bottom: var(--s7); }
-.cmd { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); padding: var(--s5) var(--s5) var(--s5) var(--s6); background: var(--panel); border-radius: var(--r-inset); margin-bottom: var(--s5); }
-.cmd code { font-size: clamp(16px, 1.5vw, 21px); line-height: 1.5; overflow-wrap: anywhere; user-select: all; white-space: pre-line; }
-/* Two lines as a plugin, one as a server: the plate keeps the taller height so nothing under it moves on the switch. */
-.cmd { min-height: calc(2 * var(--s5) + 2 * 1.5 * clamp(16px, 1.5vw, 21px)); }
+/* Two commands as a plugin, one as a server. Both lists lie in the same cell, so the plate is always as tall as the
+   taller one and nothing under it moves on the switch. */
+.cmd { display: grid; align-items: center; padding: var(--s5) var(--s5) var(--s5) var(--s6); background: var(--panel); border-radius: var(--r-inset); margin-bottom: var(--s5); }
+.cmd ul { grid-area: 1 / 1; display: grid; gap: var(--s4); margin: 0; padding: 0; list-style: none; }
+.cmd ul.off { visibility: hidden; }
+.cmd li { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); }
+.cmd code { font-size: clamp(16px, 1.5vw, 21px); line-height: 1.5; overflow-wrap: anywhere; user-select: all; }
+.cmd .btn { flex: none; min-width: 104px; }
 .how { margin-bottom: var(--s5); }
 .install .fine + .fine { margin-top: var(--s3); }
 
@@ -240,7 +244,8 @@ section { padding: var(--s9) 0; }
   .rows { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--s4); margin-bottom: var(--s3); }
   .rows li { height: auto; min-height: 40px; }
   .replay-stage { aspect-ratio: 1000 / 460; }
-  .cmd { flex-direction: column; align-items: flex-start; }
+  .cmd { padding: var(--s5); }
+  .cmd li { flex-wrap: wrap; gap: var(--s3); }
   .bar-meter { min-width: 0; }
   .bar-meter .label { display: none; }
   .bar-meter .num { min-width: 0; }

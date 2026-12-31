@@ -72,6 +72,7 @@ async function build(dir) {
     console.log(path);
   }
   await writeFile(join(dir, ".nojekyll"), ""); // GitHub Pages: serve the files as they are
+  await writeFile(join(dir, "CNAME"), "eye.kinark.com\n"); // and at this address; a push without it drops the domain
 }
 
 if (process.argv[2] === "build") {
