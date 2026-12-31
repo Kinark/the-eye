@@ -4,13 +4,14 @@
 import { frames, freezes, onFrame, period } from "./meter.js";
 import { Spring, QUICK, PLAYFUL, reduceMotion } from "./spring.js";
 import { lid, lookFrom, events } from "./witness.js";
+import { strandIris } from "./iris-gl.js";
 
 const KEEP = frames.t.length, TURN = 4000, TAU = Math.PI * 2;
 const GREY = [128, 128, 128], ORANGE = [255, 140, 26];
 const BUCKETS = 6;
 
 export function iris(canvas) {
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d"), strands = strandIris();
   let w = 0, h = 0, dpr = 1, visible = true;
   const size = () => {
     const r = canvas.getBoundingClientRect();
@@ -63,12 +64,18 @@ export function iris(canvas) {
       ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.stroke();
     }
 
+    // The pupil breathes two percent over five seconds: the one thing on the page that moves unasked.
+    const breath = reduceMotion.matches ? 1 : 1 + 0.02 * Math.sin((now / 5000) * TAU);
+    const pr = R * 0.4 * breath * open.x, ox = px.x * R * 0.3, oy = py.x * R * 0.3;
+
     // The iris: the grey the-eye records on, washed orange for a moment when a freeze is caught.
     const wash = Math.exp(-(now - caughtAt) / 520);
     if (lidOpen > 0.004) {
       ctx.save(); lids();
-      ctx.fillStyle = `rgb(${Math.round(GREY[0] + (ORANGE[0] - GREY[0]) * wash)},${Math.round(GREY[1] + (ORANGE[1] - GREY[1]) * wash)},${Math.round(GREY[2] + (ORANGE[2] - GREY[2]) * wash)})`;
-      ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+      const drawn = strands(Math.round(2 * R * dpr), ox / R, oy / R, pr / R, wash);
+      if (drawn) ctx.drawImage(drawn, cx - R, cy - R, 2 * R, 2 * R);
+      else ctx.fillStyle = `rgb(${Math.round(GREY[0] + (ORANGE[0] - GREY[0]) * wash)},${Math.round(GREY[1] + (ORANGE[1] - GREY[1]) * wash)},${Math.round(GREY[2] + (ORANGE[2] - GREY[2]) * wash)})`;
+      if (!drawn) { ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill(); }
       ctx.restore();
     }
 
@@ -103,10 +110,7 @@ export function iris(canvas) {
     }
     ctx.globalAlpha = 1;
 
-    // The pupil. It breathes two percent over five seconds: the one thing on the page that moves unasked.
     if (lidOpen <= 0.004) return;
-    const breath = reduceMotion.matches ? 1 : 1 + 0.02 * Math.sin((now / 5000) * TAU);
-    const pr = R * 0.4 * breath * open.x, ox = px.x * R * 0.3, oy = py.x * R * 0.3;
     ctx.save(); lids();
     ctx.fillStyle = "#0B0B0C";
     ctx.beginPath(); ctx.arc(cx + ox, cy + oy, pr, 0, TAU); ctx.fill();
