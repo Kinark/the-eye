@@ -36,6 +36,8 @@ no("probe.ndjson parsed by hand", sh(`python3 -c "import json; [json.loads(l) fo
 no("frames.csv through awk", sh("awk -F, 'NR>1 {print $1,$11}' frames.csv | head"), away, /eye_report/);
 no("Read of a run file", read(`${runs}/under.txt`), away, /eye_report/);
 no("a run file through context-mode", { tool_name: "mcp__context-mode__ctx_execute", tool_input: { language: "python", code: "print(1)", file: `${runs}/frames.csv` } }, away, /eye_report/);
+yes("a trace the caller asked to keep", sh(`xcrun xctrace export --input "/Users/x/Library/Caches/the-eye/traces/2026-12-31T00-37-04-462Z_land.trace" --toc`));
+yes("and deleting it", sh("rm -rf ~/Library/Caches/the-eye/traces/2026-12-31T00-37-04-462Z_land.trace"));
 yes("a run folder, in a checkout of the-eye", sh(`cd ${runs} && head -3 frames.csv`), home);
 yes("a run folder, with the user's switch", sh(`cd ${runs} && ls`), { files: true, home: false });
 yes("the repo is recognised as home", { ...sh("head -3 frames.csv"), cwd: new URL("../src", import.meta.url).pathname }, {});

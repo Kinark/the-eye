@@ -341,7 +341,8 @@ export function whoWasLate(u: Readings, from: number, to: number, periodMs: numb
   if (co.length < 2) return `the app was late: it committed ${co.length ? "once" : "nothing"} to Core Animation around these ${ms(len * 1000)} (${by})${inside}`;
   if (quiet >= 0.7 * len) return `the app was late: it committed nothing to Core Animation for ${ms(quiet * 1000)}${after && after.ms > periodMs ? `, and the commit that ended the silence took ${ms(after.ms)}` : ""} (${by})${inside}`;
   const kept = `the app kept committing (${co.length}×, ≤${ms(quiet * 1000)} apart)`;
-  if (gap > 1.5 * period) return `the window server was late: ${kept} but no frame reached the display for ${ms(gap * 1000)} (${by})${server}`;
+  // Late is late by as much as was seen: a display that waited 30ms does not account for a picture that stood 130ms.
+  if (gap > 1.5 * period && gap >= 0.5 * len) return `the window server was late: ${kept} but no frame reached the display for ${ms(gap * 1000)} (${by})${server}`;
   // The display's frames are everyone's. Whether THIS app's changes were among them is read from the window server itself.
   const ch = u.changes?.filter((t) => t > from - 3 * period && t < to);
   if (ch && !ch.length) return `${kept} but no change of its windows reached the window server (dtrace): what it committed was the same picture`;

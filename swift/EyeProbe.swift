@@ -462,7 +462,8 @@ private func eyeCxxDemangle(_ name: UnsafePointer<CChar>?, _ out: UnsafeMutableP
 /// A healthy app costs nothing but the two observer callbacks per turn. Each stall becomes one "H" line, with
 /// its frames in "F" lines, on the same mach clock as the ticks and as eye-capture's frames.
 final class EyeMainWatchdog {
-    static let depth = 48, maxSamples = 64
+    /// Deep on purpose: a SwiftUI layout is easily 100 frames, and what it was laid out for is at the outer end.
+    static let depth = 256, maxSamples = 64
     private let thread: thread_t
     private let lo: UInt, hi: UInt
     /// [0] start of the current run-loop turn (0 = waiting) · [1] start and [2] end of the last turn over the
@@ -517,13 +518,13 @@ final class EyeMainWatchdog {
     }
 
     private func watch() {
-        var since = 0.0, samples: [[UInt]] = [], polls = 0, lastReport = 0.0, closed = 0.0, seen = 0.0
+        var since = 0.0, samples: [[UInt]] = [], times: [Double] = [], polls = 0, lastReport = 0.0, closed = 0.0, seen = 0.0
         func close(ongoing: Bool) {
             guard since > 0 else { return }
             let now = CACurrentMediaTime()
             let end = slots[1] == since ? slots[2] : now
-            if !ongoing || now - lastReport >= 1 { lastReport = now; report(since, end, samples, ongoing) }
-            if !ongoing { closed = since; since = 0; samples = []; polls = 0 }
+            if !ongoing || now - lastReport >= 1 { lastReport = now; report(since, end, samples, times, ongoing) }
+            if !ongoing { closed = since; since = 0; samples = []; times = []; polls = 0 }
         }
         while running {
             usleep(3000)
@@ -533,14 +534,14 @@ final class EyeMainWatchdog {
             // (Each such turn once; not the one just written out with its samples; and not "none yet": a turn that
             // ran straight into the next without waiting never lands in this slot at all.)
             let ended = slots[1]
-            if ended > 0, ended != seen { seen = ended; if ended != closed, ended != since { report(ended, slots[2], [], false) } }
+            if ended > 0, ended != seen { seen = ended; if ended != closed, ended != since { report(ended, slots[2], [], [], false) } }
             guard s > 0, now - s >= threshold else { continue }
             if since == 0 { lastReport = now }
             since = s; polls += 1
             // Dense at first (the first 100ms tell most of the story), then sparser so a long hang stays cheap.
             if samples.count < EyeMainWatchdog.maxSamples, samples.count < 32 || polls % 8 == 0 {
                 let n = sample()
-                if n > 0 { samples.append(Array(UnsafeBufferPointer(start: pcs, count: n))) }
+                if n > 0 { samples.append(Array(UnsafeBufferPointer(start: pcs, count: n))); times.append((now - s) * 1000) }
             }
             close(ongoing: true)
         }
@@ -607,15 +608,18 @@ final class EyeMainWatchdog {
                 else { sym = raw }
             } else if let base = info.dli_fbase { sym = String(format: "%@+0x%lx", image, pc - UInt(bitPattern: base)) }
         }
-        emit("{\"k\":\"F\",\"i\":\(i),\"s\":\(json(String(sym.prefix(240)))),\"b\":\(json(image)),\"a\":\(own ? 1 : 0)}\n")
+        emit("{\"k\":\"F\",\"i\":\(i),\"s\":\(json(EyeMainWatchdog.kept(sym))),\"b\":\(json(image)),\"a\":\(own ? 1 : 0)}\n")
         return i
     }
 
-    private func report(_ since: Double, _ end: Double, _ samples: [[UInt]], _ ongoing: Bool) {
+    /// A long name loses its middle: a closure's says at the end which function it is in, and that is the part to read.
+    private static func kept(_ s: String) -> String { s.count <= 480 ? s : "\(s.prefix(160))…\(s.suffix(320))" }
+
+    private func report(_ since: Double, _ end: Double, _ samples: [[UInt]], _ times: [Double], _ ongoing: Bool) {
         let ms = (end - since) * 1000
         if !ongoing { count += 1; worstMs = max(worstMs, ms) }
         let st = samples.map { s in "[" + s.enumerated().map { String(frame($0.element, leaf: $0.offset == 0)) }.joined(separator: ",") + "]" }
-        emit("{\"k\":\"H\",\"t\":\(since),\"ms\":\(num(ms)),\"n\":\(samples.count)\(ongoing ? ",\"ongoing\":true" : ""),\"s\":[\(st.joined(separator: ","))]}\n")
+        emit("{\"k\":\"H\",\"t\":\(since),\"ms\":\(num(ms)),\"n\":\(samples.count)\(ongoing ? ",\"ongoing\":true" : ""),\"at\":[\(times.map(num).joined(separator: ","))],\"s\":[\(st.joined(separator: ","))]}\n")
     }
 }
 

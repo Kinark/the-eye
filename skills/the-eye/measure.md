@@ -27,17 +27,31 @@ For final frame-rate numbers: steps with `ax:false` and `probe:false`.
 - Accessibility. Reading a SwiftUI app's tree turns on its accessibility work for a while (slower frames): don't
   call `eye_inspect` or ask for a tree in the middle of a measurement. Reports say when AX was on.
 - The probe, about 0.2ms a frame.
-- `profile:true` records Instruments (Time Profiler + Hitches) beside the session, aligned with the frames for
-  `eye_report view:"explain"`. Starting it takes a few seconds, and accessibility hover is off by default while it
-  runs. An object names another process or template: `{process, template, hitches, keep_trace}` (the raw .trace is
-  dropped by default: it embeds the app's environment, which may contain secrets).
+- `profile:true` records Instruments (Time Profiler + Hitches) beside the session, on the frames' clock. Starting it
+  takes a few seconds, and accessibility hover is off by default while it runs. An object names another process or
+  template: `{process, template, hitches, keep_trace}`. The trace is read into the run and dropped, because it embeds
+  the app's environment, which may contain secrets. `keep_trace:true` moves it out of the run instead; the reply says
+  where, and it is yours to open with `xcrun xctrace export` and to delete.
+
+## What was the app doing in those 50ms?
+
+`eye_report {view:"stacks", from_s, to_s}`: how long the main thread was busy in that stretch and in which bursts, the
+app's own functions by the time they were on the stack, the framework work by what it was for (a toolbar's layout, a
+segmented control), the paths, the innermost frames. `match:["toolbar"]` keeps the samples with that word on the
+stack. It reads whole stacks from two places:
+
+- `profile:true`: every millisecond the thread ran, so any stretch has an answer. Take a run of its own for it.
+- the probe: only the run-loop turns that overran a frame. Nothing there means no single turn was long, not that the
+  app was idle.
+
+Opening a freeze, a motion or a quarter second of CPU (`open:"C19"`) says the same in one line, "doing then".
 
 ## What is recorded
 
 - `isolate` (default true on a window, false on a rect): the app's own windows alone, over mid grey, so nothing
   behind a see-through window or over the app is mistaken for its motion.
 - `events` (default true): what the app tells accessibility, on the recording's clock.
-- `label` names the run: `eye_report {run:"<label>"}` finds it later.
+- `label` names the run: `eye_report {run:"<label>"}` finds it later, by the whole label.
 
 ## Under the pixels
 
@@ -50,7 +64,7 @@ out.
 ## Reading the analysis differently
 
 `motion_threshold` (fraction of sampled pixels that must change for a frame to count as moving, default 0.0005),
-`split_gap_ms` (a pause longer than this splits motions, default 150) and `refresh_hz` (the target rate, default
+`split_gap_ms` (a pause longer than this splits motions, default 150; a shorter one does too when it was a rest) and `refresh_hz` (the target rate, default
 from the capture) apply to `eye_drive` and `eye_report` alike.
 
 ## Coordinates
@@ -73,7 +87,7 @@ scroll, momentum, hover paths, the user's own touch played back (`fingers like:`
 Everything a session logged is in its run, and `eye_report` is how it is read: the frames per display refresh
 (`view:"timeline"`, `from_s` / `to_s`, `bin_ms`), the pointer and what it was over (`view:"hover"`, `"explain"`), what
 the hand did (A), what the app told accessibility (E), the elements (U), the main-thread stalls and the functions
-blamed (S, F), CPU and energy (C), every layer the probe followed (L, and `view:"probe"` with `layer_id` for one
+blamed (S, F), what the main thread was doing in any stretch (`view:"stacks"`), CPU and energy (C), every layer the probe followed (L, and `view:"probe"` with `layer_id` for one
 layer tick by tick), the commits and frames under the pixels (X). A run is named in the session's last line
 (`run: …`) and found again by that name or its `label`. A number that is in none of these is a gap in the-eye:
 say which one.

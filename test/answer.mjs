@@ -1,6 +1,6 @@
 // bun test/answer.mjs — was the press answered? The rules of src/answer.ts on made-up readings, and how a wing is cut
 // at its presses. No screen, no input.
-import { ambientBefore, binOf, dead, diffLook, diffText, isEmpty, judge, withoutAmbient } from "../src/answer.ts";
+import { ambientBefore, binOf, dead, diffLook, diffText, isEmpty, judge, treeChanges, withoutAmbient } from "../src/answer.ts";
 import { acts, parseWing, reaches, stretches } from "../src/wing.ts";
 
 let bad = 0;
@@ -159,6 +159,18 @@ ok("anyway only after a press", /right after a press/.test(parseWing("E 20 anywa
   eq2("a thing that went away is missed, not mispressed", /missed Button "Keep" and pressed Window "Popup"/.test(t) && /it went away/.test(t) && /did not press/.test(t), t);
   t = S.misclick({ ...late, how: "covered", now_at: null, land_ms: 0, away: 0, speed: 0, was_ms: 40, pressed: false });
   eq2("covered once the hand was on it", /the hand was already on it \(40ms\) it was covered/.test(t), t);
+}
+
+// The tree a second time: only what is different from the one the caller has.
+{
+  const tree = ['Demo (pid 7) [4,36 1504×847]', '  Window/StandardWindow "eye" #main [4,36 1504×847] (focused)', '    Button "Save" #save [20,40 80×24]', '    Button "Save" #save [20,80 80×24]', '    StaticText "2 items" [20,120 60×16]', '    Slider "Volume" = 10 [20,160 200×20]',
+    ...Array.from({ length: 30 }, (_, i) => `      StaticText "Row ${i}" [30,${200 + i * 20} 100×16]`)];
+  const eq = (what, got, want) => ok(what, JSON.stringify(got) === JSON.stringify(want), got);
+  eq("the same tree: nothing to print again", treeChanges(tree, [...tree]), []);
+  eq("one thing deeper in the tree is the same thing", treeChanges(tree, tree.map((l) => `  ${l}`)), []);
+  const now = [...tree]; now[5] = '    Slider "Volume" = 50 [20,160 200×20]'; now[4] = '    StaticText "2 items" [20,124 60×16]'; now.splice(2, 1); now.push('    Button "Undo" [120,40 80×24]');
+  eq("what came, moved, changed its value, and one of two alike that went", treeChanges(tree, now), ['~ StaticText "2 items" [20,124 60×16], was [20,120 60×16]', '~ Slider "Volume" = 50 [20,160 200×20]', '+ Button "Undo" [120,40 80×24]', '− Button "Save" #save [20,40 80×24]']);
+  eq("another screen altogether: print it whole", treeChanges(tree, ['Demo (pid 7)', ...Array.from({ length: 30 }, (_, i) => `  Button "Key ${i}" [0,${i} 9×9]`)]), null);
 }
 console.log(bad ? `\n${bad} FAILED` : "\nall good");
 process.exit(bad ? 1 : 0);

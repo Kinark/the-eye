@@ -74,6 +74,7 @@ Verdicts: `LOOKED SMOOTH` · `MOSTLY SMOOTH` (visible only if you look for it) �
 | noticed | rule |
 |---|---|
 | **HUNG / FROZE / hiccup** | a frame arrived ≥3 refreshes late once a motion is under way; late frames that changed nothing (the capture delivers identical "new" images mid-freeze) are merged into the same freeze, while a slow ease-out tail, which still delivers a frame every refresh, never counts (and well past its own cadence): ≥100ms / ≥50ms / less. A freeze long enough to split one motion into two is still one freeze ("stopped dead at 350pt and carried on") |
+| **at rest** (a fact) | a silence of 50ms or more between two motions, too short for `split_gap_ms`: the first had run out, its frames on time to the end, each changing less until the next would have changed nothing, and the second starts from nothing. A freeze breaks off at speed, or in a tail that already came late, and its first frame back is the largest because it carries what was missed (`restedBefore` in `src/analyze.ts`). Each part is a motion of its own |
 | **JUDDER / uneven** | more than a quarter / a tenth of a motion's frames arrived late, with no single freeze to blame |
 | **steady low rate** | evenly every N refreshes (60 on a 120Hz display): something *drives* it at that rate — a timer, a 60Hz display link, video, ProMotion throttling — rather than frames being dropped |
 | **sparse** | under 75% of the display rate and none of the above: choppy, or simply something that updates now and then |
@@ -279,7 +280,7 @@ each with its worst few. Nothing has to be read twice to be found: every thing h
 | R | facts: answers with their latency, what moved each motion | the same |
 | M | motions: what drove each (spring, curve, lerp — on its line), fps, hitches, worst gap, extent, abrupt speed changes | `analyze.ts`, `physics.ts` |
 | S | main-thread stalls: how long, the app's own code, the leaf, the stack | `stalls.json` (the probe's watchdog) |
-| F | functions blamed, ranked by the main-thread time of the stalls they were in (and by Instruments samples with `profile`) | `stalls.json`, `profile.json` |
+| F | functions blamed, ranked by the main-thread time of the stalls they were in (and, with `profile`, by the time they were on the stack: the app's own first, the run loop and graph updates left out) | `stalls.json`, `profile.json` |
 | C | CPU and energy: the whole run, then quarter seconds (CPU %, mJ, wakeups; GPU mW and the window server's share as root) | `vitals.jsonl`, `cost.jsonl` |
 | A | what the hand did | `actions.jsonl` |
 | E | what the app told accessibility, each line timed against the press and the motion it fell in | `events.jsonl` |
@@ -288,7 +289,7 @@ each with its worst few. Nothing has to be read twice to be found: every thing h
 | X | more: the probe's own report, the page probe's, under the pixels, touches, a command's output | `extra.json` |
 
 `open:"N1"` shows the thing and what was AROUND IT on the same clock and the same screen: the press before it, the
-stall under it, what was noticed and moving then, the CPU then, what the app said, the layers that moved most in that
+stall under it, what was noticed and moving then, the CPU then and what the main thread was busy with, what the app said, the layers that moved most in that
 stretch with their tree, the app functions blamed for it, and the element and layer at its place. `open:"N"` lists a
 section. `find:"…"` takes plain words: kind words choose sections (freeze, stutter, jump, cpu, function, element,
 event, tap, motion, layer, slow), most / worst / least / first / last rank them by what each section measures (stall
@@ -297,6 +298,33 @@ and every other word or "quoted phrase" must appear (a plural finds its singular
 blocked", "why") answers with the functions blamed first, by the time they held the main thread. Results come grouped
 by section, the one the words were about first. A page's `console.error`, `console.warn` and uncaught exceptions are
 noticed defects (N) of their own, opened with the press that caused them. While a session is open the menu is the run so far.
+
+**What was it doing in those 50ms?** `eye_report {view:"stacks", from_s, to_s}` (`src/stacks.ts`): how long the main
+thread was busy in a stretch and in which bursts, then with what: the app's own functions and the frameworks' by the
+time they were on the stack, the paths from the outside in, the innermost frames, the kinds of work. The run loop, the
+commit and the graph updates are under every frame ever drawn, so they are left out; closures, specializations and
+witnesses count as the function they are in. `match:["toolbar"]` follows one word.
+
+```
+on the main thread, 5.70s–5.95s (250ms)
+busy 104ms (42%) · Instruments, 104 samples, one per 1ms it ran
+ms busy in each 10ms from 5.70s: 4 2 4 4 4 4 2 5 10 10 10 10 7 10 2 2 1 2 2 1 2 1 2 2 1
+MacBox's own code hardly ran (…, 2ms). The frameworks were at work, on what it had changed before
+the frameworks, for what (the run loop, commits and graph updates around everything left out):
+    12ms  12%  -[NSToolbarView layout] [AppKit]
+     9ms   9%  AppKitToolbarItem.hostingViewDidRequestUpdate(_:) [SwiftUI]
+```
+
+Two sources. With `profile:true` Instruments samples every millisecond the thread ran, so any stretch has an answer.
+The probe samples only run-loop turns that overran a frame (every 3ms, whole stacks up to 256 frames, each with its
+moment), so nothing there means no turn was long, not that the app was idle; the report says which it was. Stacks are
+kept whole: a SwiftUI layout is easily 100 frames deep, and what it was laid out for is at the outer end. Test:
+`bun test/stacks.mjs`.
+
+**Which run?** `run` takes the name a session ended on or a whole label: this session's runs first, then the newest of
+anyone's, because runs of every session on the machine lie in one folder. The report's first line names the run, its app
+and, when it is not this session's own, how long ago it was recorded. A word that merely occurs in a label is not a match: the error
+lists what comes close and what this session has recorded (`src/runs.ts`, `bun test/runs.mjs`).
 
 ## Accessibility (AX) context
 
@@ -308,7 +336,11 @@ So an agent knows **what** it is looking at and **where** things are:
   `hover.jsonl`; while it stays the same, its frame/state is refreshed every 0.5s. Reports end with a timeline of
   what the pointer was over; `cursor.csv` keeps role/label columns for `eye_report view:"explain"`.
 - **Tree**: a session snapshots the element tree of the observed windows at start (`tree: basic|full|none`,
-  saved as `ax_tree_start.txt/.json`); `eye_inspect`, `eye_status {tree}` and `eye_drive {look:true}` dump it on demand.
+  saved as `ax_tree_start.txt/.json`); `eye_inspect` and `eye_status {tree}` dump it on demand. `eye_drive {look:true}`
+  prints it whole once per session and after that what came, went and changed in it. An element's actions are listed by
+  name, the first few; a step says what is under the pointer once, then "over the same".
+- An element whose frame is not a finite number (an unbounded SwiftUI view has one) is listed without a frame
+  (`bun test/odd.mjs`).
   The observed windows are found by AX hit-testing a grid of points in the rect, so only what is actually on top
   counts (occluded windows and transparent full-screen windows are ignored); `process` picks an app explicitly.
   `basic` folds unlabeled layout groups; `full` lists every node and its actions.
@@ -414,7 +446,10 @@ Tests: `bun test/probe-feel-e2e.mjs` (the fixture), `bun test/nootch-see.mjs ['<
 `bun test/probe-cost.mjs '<process>'` (a real debuggable app).
 
 Coordinates are **display-local points, top-left origin**. Runs are stored in `~/Library/Caches/the-eye/runs/<time>_<label>/`
-(`frames.csv`, `frames.csv.meta.json`, `cursor.csv`, `hover.jsonl`, `ax_tree_start.*`, `actions.jsonl`, `stalls.json` when a probe ran, `ax_tree_end.json`, `trail.jsonl`, `extra.json`, `probe.ndjson`; no pictures). Override the location with `THE_EYE_DIR`. Replies name a run by its folder's name only; `eye_report {run}` takes that name, a label, or (for the-eye's own development) a path.
+(`about.json`, `frames.csv`, `frames.csv.meta.json`, `cursor.csv`, `hover.jsonl`, `ax_tree_start.*`, `actions.jsonl`, `stalls.json` when a probe ran, `ax_tree_end.json`, `trail.jsonl`, `extra.json`, `probe.ndjson`; no pictures). Override the location with `THE_EYE_DIR`. Replies name a run by its folder's name only; `eye_report {run}` takes that name, a label, or (for the-eye's own development) a path.
+An Instruments trace is read into the run (`profile.json`) and deleted: it embeds the app's environment. With
+`profile:{keep_trace:true}` it goes to `~/Library/Caches/the-eye/traces/<run>.trace` instead, outside the runs, so the
+hook lets its owner open and delete it; the session's last reply gives the path.
 
 ### Live state
 
@@ -465,9 +500,13 @@ Interactive loop: `eye_inspect` (find targets) → `eye_drive {app, wing}` → r
   server checks the family; if more than one runs it stops with the list and the choices: `duplicates: "quit_others"`
   (keep the pid you named, else the newest launch), `"relaunch"` (quit all, start the target's `.app` fresh, or
   `app_path`), `"allow"`, or stop and ask the user. Sessions on a `rect` alone flag duplicated apps found in their
-  rect. Every app it has seen is watched (every 2s): a copy launched later shows up as a ⚠ line in the next tool result
-  and in `eye_status`. `eye_status {app}` lists the family; `eye_drive {app_path}` launches (never a second copy), `duplicates:"relaunch"`
-  relaunches and `{app, quit:true}` quits. Test: `test/single.mjs`.
+  rect. A copy left over from before does not need a decision: the call that is about to drive the app quits it, when it
+  is the same `.app` (or an older build product of the family) started at least 3s before the newest one. Copies started
+  together, copies that host tests (their environment carries `XCTest…`), installed copies (`/Applications`) and another
+  `.app` outside build folders are never taken for one. Every app the server has seen is watched: a copy launched later shows up as a ⚠ line in the next tool
+  result and in `eye_status`, and that is all; nothing is quit between calls (it used to be, and four test hosts
+  started side by side were all quit as each other's old copy). `eye_status {app}` lists the family; `eye_drive {app_path}` launches (never a second copy), `duplicates:"relaunch"`
+  relaunches and `{app, quit:true}` quits. Tests: `test/single.mjs`, `test/stale.mjs`.
 
 ### Waiting on the screen: `the-eye watch`
 
@@ -782,7 +821,7 @@ how long (a second thread hit-tests accessibility about every 2pt travelled); ea
 what; after each step the pointer, the element under it and the visible state; where the hand is now; if it is still
 flying, what lies ahead on its line and in how many milliseconds; the screen, what a viewer noticed during this call,
 and what the app told accessibility. The element tree is shown when a session with a hand opens (`look:true` shows
-it again).
+what changed in it since).
 
 The end, in this order: the hand lets go, the screen is given time to settle, the capture stops, the element tree is
 read (`ax_tree_end.json`, for the menu's U section), the window goes back where it was, the lock is released, and

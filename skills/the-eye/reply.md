@@ -50,7 +50,8 @@ viewer would have noticed: freezes, judder, jumps, flashes, slow answers to inpu
 
 - ✗ = clearly visible
 - ~ = visible if you look
-- · = a fact, not a defect
+- · = a fact, not a defect ("at rest 125ms … between motion 2 and motion 3": one thing had ended before the next began;
+  not a freeze)
 
 Read the verdict; open what you need from the menu.
 
@@ -119,8 +120,9 @@ an edge ends it. This is how wide a bar is, where a pill starts and how big a ga
 ## The menu (eye_report)
 
 `eye_report {}` is the open session's run (else the most recent). `run` takes another by the name its session ended
-on, or by its `label` (the newest so labelled). The session's last reply
-ends on the same menu. Every thing the run logged has an id: a section letter and a number.
+on, or by its whole `label`: this session's first, else the newest of anyone's on this machine. The first line says
+which run it is, of which app, and, when it is not this session's own, how old it is. A label nobody used is an error that lists
+what comes close. The session's last reply ends on the same menu. Every thing the run logged has an id: a section letter and a number.
 
 | section | what is in it |
 |---|---|
@@ -137,7 +139,7 @@ ends on the same menu. Every thing the run logged has an id: a section letter an
 | X | more readings: the probe's own report, the page probe, under the pixels, touches, a command's output |
 
 - `open:"S"` lists a section; `open:"S1"` opens one thing and AROUND IT: the press before it, the stall under it,
-  what was noticed and moving then, the cost then, what the app said, the layers that moved most then (each with its
+  what was noticed and moving then, the cost then, what the main thread was doing then, what the app said, the layers that moved most then (each with its
   tree), the functions blamed, and the element and layer at its place on screen.
 - `find:"…"` searches everything in plain words and answers grouped by section. Kind words pick sections (freeze,
   stutter, jump, cpu / energy / heavy, function / blame / why, element / button / field, event, tap / press, motion /
@@ -153,6 +155,7 @@ The tables underneath, for numbers:
 |---|---|
 | `summary` | what a viewer would have noticed, then one row per motion: fps = new images per second against the display refresh; stall% = observed refreshes with no new image (a lower bound); hitch = a gap ≥ 1.5 frames, long ≥ 3; jumps = abrupt speed changes of the moving edge; w/h = its extent in points |
 | `timeline` | binned time series (frames, idle, worst gap, % moved, luma, extent); `bin_ms` default 50 |
+| `stacks` | what the main thread was doing between `from_s` and `to_s`, in functions (`guide:"measure"`); `match` follows one word |
 | `explain` | the worst on-screen gaps joined with where the pointer was, the element under it, the step that ran and, with `profile`, the app's main thread |
 | `hover` | every change of the element under the pointer |
 | `compare` | `runs:["before","after"]` (names or labels) side by side against the first |

@@ -39,7 +39,7 @@ const NO_FILES =
   `the-eye: a run is read with eye_report, not from its files. eye_report {} is the menu of the open session's run (run:"<name>" for another).\n` +
   `- open:"M" the motions, "S" the main-thread stalls, "F" the functions blamed, "L" the layers that moved, "C" CPU & energy, "X" the other readings; open:"L3" one of them with everything around it.\n` +
   `- find:"…" in plain words (freeze after 2s, most cpu, the layer's name).\n` +
-  `- view:"timeline" the frames in bins (bin_ms, from_s, to_s) · view:"probe" every layer, layer_id one layer tick by tick · view:"explain" the worst gaps with their cause · runs:[…] two runs side by side.\n` +
+  `- view:"timeline" the frames in bins (bin_ms, from_s, to_s) · view:"probe" every layer, layer_id one layer tick by tick · view:"stacks" what the main thread was doing from_s to to_s · view:"explain" the worst gaps with their cause · runs:[…] two runs side by side.\n` +
   `If what you need is not in there, say what is missing and stop there.`;
 
 /** True inside a checkout of the-eye. */

@@ -7,20 +7,22 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyze, compare, formatAnalysis, loadRun, timeline, type Options, type Row } from "./analyze.ts";
-import { explain } from "./explain.ts";
+import { categorize, explain } from "./explain.ts";
 import { findText, menuText, openText, runIndex } from "./menu.ts";
 import { formatSeen, notice, type Seen } from "./notice.ts";
+import { findRun, headline, safeLabel, writeAbout, type Found } from "./runs.ts";
 import { scrub, scrubText } from "./scrub.ts";
+import { loadSamples, stacksText } from "./stacks.ts";
 import { endUnder, startUnder, stopUnder, type Under } from "./under.ts";
 import { readShapes, shapesText, still, type Img } from "./still.ts";
 import { PASSIVE_STEPS, WING_WORDS, acts, parseWing, reaches, stretches, wingMs, type Stretch } from "./wing.ts";
 import { course } from "./course.ts";
-import { ambientBefore, binOf, dead, diffHead, diffLook, diffText, homeOf, isEmpty, judge, judgeScroll, misclick, pressLine, surpriseText, withoutAmbient, type Bin, type Late, type Look, type Press, type Surprise, type Verdict } from "./answer.ts";
+import { ambientBefore, binOf, dead, diffHead, diffLook, diffText, homeOf, isEmpty, judge, judgeScroll, misclick, pressLine, surpriseText, treeChanges, withoutAmbient, type Bin, type Late, type Look, type Press, type Surprise, type Verdict } from "./answer.ts";
 import { CHAPTERS, chapter, chapterFor, overview, pointer } from "./guide.ts";
 import {
   activeProbeLive as appProbeLive, activeProbeTarget, analyzeProbe, describeProbeLive, probeCommands, probeRunIds, probeRunsStatus, probeTicks,
@@ -95,25 +97,13 @@ const analysisOpts = {
 
 /** A run as replies name it: its folder's name, never its path. */
 const runName = (dir: string) => basename(dir);
-/**
- * The folder of the run a caller names: the name a reply gave, a label ("the newest run so labelled"), "last", or a
- * path (the tests and the-eye's own development).
- */
-function findRun(ref: string): string | undefined {
-  if (ref === "last") { const c = lastCsv(); return c && dirname(c); }
-  if (ref.includes("/")) return existsSync(ref) ? (ref.endsWith(".csv") ? dirname(ref) : ref) : undefined;
-  try {
-    // A probe's own folder (<label>_probe) is not a run to report on unless it is asked for by name.
-    const all = readdirSync(RUNS).sort().reverse().filter((d) => ref.endsWith("_probe") || !d.endsWith("_probe"));
-    const hit = all.find((d) => d === ref) ?? all.find((d) => d.endsWith(`_${ref}`)) ?? all.find((d) => d.includes(ref));
-    return hit && join(RUNS, hit);
-  } catch { return undefined; }
-}
+/** The runs this server recorded: a label means one of these before it means anyone else's. */
+const mine = new Set<string>();
+const runNamed = (ref: string) => (ref === "last" ? newestRun() : findRun(RUNS, ref, (d) => mine.has(d)));
 function runDir(label?: string) {
-  const ts = new Date().toISOString().replace(/[:.]/g, "-");
-  const safe = (label ?? "run").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 60);
-  const d = join(RUNS, `${ts}_${safe}`);
+  const name = `${new Date().toISOString().replace(/[:.]/g, "-")}_${safeLabel(label)}`, d = join(RUNS, name);
   mkdirSync(d, { recursive: true });
+  mine.add(name);
   return d;
 }
 
@@ -122,6 +112,8 @@ function runDir(label?: string) {
 type Capture = {
   id: string; label: string; dir: string; csv: string; child: ChildProcess; done: Promise<string>; started: number;
   trace?: Trace; profileNote?: string; stopping?: boolean;
+  /** What came of Instruments, for the reply: how to read it, where a kept trace is, or why there is none. */
+  traceNote?: string;
   /** `eye-capture watch --exact` on the recorded app, writing events.jsonl beside the frames. */
   events?: ChildProcess;
   /** `eye-capture fingers`: the user's own trackpad touches, on fingers.jsonl beside the frames. */
@@ -158,6 +150,8 @@ function collect(child: ChildProcess): Promise<string> {
 }
 
 type ProfileOpts = { process: string; template?: string; hitches?: boolean; keep_trace?: boolean };
+/** Where a trace goes that a caller asked to keep: outside the runs, so it is the caller's to open and to delete. */
+const TRACES = process.env.THE_EYE_DIR ? join(process.env.THE_EYE_DIR, "traces") : join(homedir(), "Library", "Caches", "the-eye", "traces");
 type Trace = { child: ChildProcess; path: string; ready: Promise<string>; done: Promise<string>; keep: boolean; log: string[] };
 
 function startCapture(p: {
@@ -293,9 +287,9 @@ function touchFor(like: string, n?: number): { trace: number[][]; what: string }
     dir = hit;
   }
   if (like !== "last" && !dir.endsWith(".jsonl")) {
-    const found = findRun(like);
-    if (!found) return `no run named ${like}`;
-    dir = found;
+    const found = runNamed(like);
+    if ("error" in found) return found.error;
+    dir = found.dir;
   }
   const ts = loadTouches(dir.endsWith(".jsonl") ? dir : join(dir, "fingers.jsonl"));
   if (!ts.length) return `no two-finger touch was recorded in ${runName(dir)}`;
@@ -365,10 +359,19 @@ async function stopCapture(c: Capture) {
     await endChild(t.child, t.done, "SIGINT", 30000);
     if (existsSync(t.path)) {
       const r = await run("python3", [join(ROOT, "scripts", "xctrace_summary.py"), t.path, join(c.dir, "profile.json")], 180_000);
-      c.profileNote = `${c.profileNote ? c.profileNote + "\n" : ""}${r.code === 0 ? `profile: ${r.stdout.trim()}` : `profile export failed: ${r.stderr.slice(-300)}`}`;
-      // Traces embed the attached process's ENVIRONMENT (may hold secrets) — keep only if asked.
-      if (!t.keep && r.code === 0) rmSync(t.path, { recursive: true, force: true });
-    } else c.profileNote = `no trace written: ${t.log.join("").slice(-300)}`;
+      const n = /"main_thread_samples": (\d+)/.exec(r.stdout)?.[1];
+      c.traceNote = r.code !== 0 ? `Instruments recorded, but its trace could not be read: ${r.stderr.trim().slice(-300)}`
+        : `Instruments sampled the main thread ${n ?? "?"}×: eye_report {view:"stacks", from_s, to_s} says what it was doing in any stretch`;
+      // A trace embeds the attached process's ENVIRONMENT (may hold secrets): it stays only when asked for, and then
+      // out of the run, whose files nobody opens by hand.
+      if (t.keep) {
+        const to = join(TRACES, `${runName(c.dir)}.trace`);
+        try { mkdirSync(TRACES, { recursive: true }); renameSync(t.path, to); c.traceNote += `\nthe trace is kept and yours to open or delete: ${to} (xcrun xctrace export --input <it> --toc, or Instruments). It holds the app's environment, secrets included: delete it when you are done`; }
+        catch (e: any) { c.traceNote += `\nthe trace could not be kept: ${e.message}`; }
+      }
+      rmSync(t.path, { recursive: true, force: true });
+    } else c.traceNote = `Instruments wrote no trace: ${t.log.join("").trim().slice(-300)}`;
+    c.profileNote = [c.profileNote, c.traceNote].filter(Boolean).join("\n");
   }
   return out;
 }
@@ -530,13 +533,15 @@ function report(csv: string, label: string, opts: Options, maxSegments?: number)
   const a = analyze(rows, meta, opts);
   return `${formatSeen(notice(rows, meta, a, { ...opts, dir: dirname(csv) }), 10, probedRun(dirname(csv)))}\n\n${formatAnalysis(a, label, maxSegments)}`;
 }
-/** frames.csv of the newest run on disk: what "the last recording" means when no csv is given. */
-function lastCsv(): string | undefined {
-  const mine = [...jobs.values()].pop()?.capture.csv;
-  if (mine && existsSync(mine)) return mine;
+/** What "the last recording" means when none is named: this server's own, else the newest on the machine. */
+function newestRun(): Found {
+  const own = [...jobs.values()].pop()?.capture.csv;
+  if (own && existsSync(own)) return { dir: dirname(own), also: 0 };
   try {
-    return readdirSync(RUNS).sort().reverse().map((d) => join(RUNS, d, "frames.csv")).find((f) => existsSync(f));
-  } catch { return undefined; }
+    const d = readdirSync(RUNS).sort().reverse().find((x) => existsSync(join(RUNS, x, "frames.csv")));
+    if (d) return { dir: join(RUNS, d), also: 0 };
+  } catch { /* nothing there */ }
+  return { error: "nothing has been recorded yet" };
 }
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
@@ -580,7 +585,7 @@ async function observedConflicts(job: { treeFile?: string }, rect: Rect): Promis
 
 // ---- input + AX actor: one persistent native process (eye-capture input), JSON lines in/out
 
-let actor: { child: ChildProcess; pending: ((s: string) => void)[]; buf: string; binMtime: number } | null = null;
+let actor: { child: ChildProcess; pending: ((s: string) => void)[]; buf: string; binMtime: number; err: string } | null = null;
 function inputActor() {
   ensureBinary();
   const binMtime = statSync(BIN).mtimeMs;
@@ -591,16 +596,23 @@ function inputActor() {
     actor.child.kill("SIGTERM");
   }
   const child = spawn(BIN, ["input", ...GHOST], { stdio: ["pipe", "pipe", "pipe"] });
-  const a = { child, pending: [] as ((s: string) => void)[], buf: "", binMtime };
+  const a = { child, pending: [] as ((s: string) => void)[], buf: "", binMtime, err: "" };
+  child.stderr!.on("data", (d) => (a.err = (a.err + d).slice(-4000)));
   child.stdout!.on("data", (d) => {
     a.buf += d;
     let i;
     while ((i = a.buf.indexOf("\n")) >= 0) { const line = a.buf.slice(0, i); a.buf = a.buf.slice(i + 1); a.pending.shift()?.(line); }
   });
   child.stdin!.on("error", () => {}); // EPIPE after the actor died is answered via actorSend's write callback
-  child.on("close", () => { if (actor === a) actor = null; for (const p of a.pending.splice(0)) p(JSON.stringify({ ok: false, error: "input actor exited" })); });
+  child.on("close", () => { if (actor === a) actor = null; for (const p of a.pending.splice(0)) p(JSON.stringify({ ok: false, error: lastWords(a.err, child) })); });
   actor = a;
   return a;
+}
+/** Why the helper is gone, as far as it said: a crash is a defect of the-eye's, and the reason is what gets it fixed. */
+function lastWords(err: string, child: ChildProcess): string {
+  const why = /reason: '([^']+)'/.exec(err)?.[1] ?? /Fatal error: .*/.exec(err)?.[0] ?? err.trim().split("\n").pop()?.slice(0, 200);
+  return child.signalCode === "SIGTERM" ? "the-eye's helper was stopped before it answered"
+    : `the-eye's helper crashed on this (${child.signalCode ?? `exit ${child.exitCode}`}${why ? `: ${why}` : ""}). It is started again by the next call; the same question will fail the same way, so report it and go another way`;
 }
 async function actorSend(cmd: object, extraMs = 0): Promise<any> {
   const r = await actorSendOnce(cmd, extraMs);
@@ -639,7 +651,7 @@ function hoverLine(h: any, segs = 4): string {
   if (!h) return "nothing (no accessibility element)";
   const flags = [h.enabled === false && "disabled", h.focused && "focused", h.selected && "selected"].filter(Boolean).join(",");
   const id = h.identifier && !String(h.path ?? "").includes(h.identifier) ? ` #${h.identifier}` : "";
-  return `${h.app ?? `pid ${h.pid}`} › ${tailPath(h.path ?? h.role ?? "?", segs)}${id}${fr(h.frame)}${flags ? ` (${flags})` : ""}${h.actions?.length ? ` {${h.actions.join(",")}}` : ""}`;
+  return `${h.app ?? `pid ${h.pid}`} › ${tailPath(h.path ?? h.role ?? "?", segs)}${id}${fr(h.frame)}${flags ? ` (${flags})` : ""}${h.actions?.length ? ` {${h.actions.slice(0, 3).join(",")}${h.actions.length > 3 ? `, … ${h.actions.length - 3} more` : ""}}` : ""}`;
 }
 /** Everything the element exposes, readable. */
 function hoverFull(h: any): string {
@@ -754,6 +766,8 @@ type RecordParams = {
   seconds?: number; max_seconds?: number; background?: boolean;
   /** Record this app's windows alone, over mid grey (nothing behind or over them). */
   only_pid?: number;
+  /** What the recorded app is called, for whoever finds the run later. */
+  app_name?: string;
   /** The recorded app: its accessibility events go on the recording's clock (events.jsonl). `events: false` = don't listen. */
   events_pid?: number; events?: boolean;
   /** `root: false` = no dtrace / powermetrics beside the recording (signposts and vitals need no root and stay). */
@@ -809,6 +823,7 @@ function startJob(p: RecordParams): Job {
       job.state = "done"; job.final = `capture failed${retried.length ? ` after ${attempt} tries` : ""}: ${why}`;
       return job.final;
     }
+    writeAbout(c.dir, { app: p.app_name, what: p.app_name ? undefined : `the region [${rectArg(p.rect)}]` });
     if (p.events_pid && p.events !== false && !job.stopped) startEvents(c, p.events_pid, capOpts.seconds + 5);
     if (!job.stopped) startFingers(c, capOpts.seconds + 5);
     const underPid = p.under_pid ?? p.events_pid;
@@ -1172,7 +1187,15 @@ async function actSteps(p: any, target: { pid: number; name: string } | null, fr
       appendFileSync(join(cap.dir, "actions.jsonl"), JSON.stringify({ wall0, wall1: wallNow(), op: s.op, note: s.note ?? p.label, x: ptr.x, y: ptr.y, ok }) + "\n");
     } catch { /* run dir gone */ }
   };
-  const over = () => (axOn ? ` · over ${hoverLine(hover, 3)}` : "");
+  // What is under the pointer is told when it is another thing, or the same one changed: not again with every step.
+  let toldOver = "", toldPath = "";
+  const over = () => {
+    if (!axOn) return "";
+    const l = hoverLine(hover, 3), path = hover ? `${hover.pid} ${hover.path}` : "", moved = path && path === toldPath && l !== toldOver;
+    const s = l === toldOver ? "the same" : moved && l.replace(/ \[[^\]]*\]/, "") === toldOver.replace(/ \[[^\]]*\]/, "") ? `the same, now${fr(hover.frame)}` : l;
+    toldOver = l; toldPath = path;
+    return ` · over ${s}`;
+  };
   for (const [i, s] of p.steps.entries()) {
     const tag = `#${i} ${s.op}${s.note ? ` (${s.note})` : ""}`;
     const wall0 = wallNow();
@@ -1395,6 +1418,8 @@ type Drive = {
   owed?: Owed; told: string[]; pressed?: { t: number; what: string };
   /** The app as it was when the caller last heard of it; `stale` = something was pressed since. */
   look?: (Look & { t: number }) | null; stale: boolean;
+  /** The element tree as it was last printed in full or in part: what `look` shows again is only what changed since. */
+  shown?: string[];
   /** The windows the caller has been told about: anything else that is on screen came up since (a surprise). */
   wins: number[];
   /** When this call began, on the recording's clock (mach s). */
@@ -1671,6 +1696,14 @@ function reachLine(j: Job, from: number, to: number): string {
     return `what moved on screen in these ${secs}s: ${(big.mx1 - big.mx0).toFixed(0)}×${(big.my1 - big.my0).toFixed(0)}pt at its largest (${at(big)}), down to y=${(low.my1 + j.rect.y).toFixed(0)} (${at(low)}), left to x=${(left.mx0 + j.rect.x).toFixed(0)} (${at(left)}), right to x=${(right.mx1 + j.rect.x).toFixed(0)} (${at(right)}); ${(z.mx1 - z.mx0).toFixed(0)}×${(z.my1 - z.my0).toFixed(0)}pt in the last frame that moved`;
   } catch { return ""; }
 }
+/** The element tree for a `look`: all of it the first time, after that what is different from what the caller has. */
+function sightText(d: Drive, title: string, tree: string, all: string): string {
+  const now = tree.split("\n"), df = d.shown && treeChanges(d.shown, now);
+  d.shown = now;
+  if (!df) return `${title}:\n${capLines(tree, 90, `${all} shows all of it`)}`;
+  return df.length ? `${title}, what changed in the tree since you last saw it (+ came, ~ changed, − went; ${all} shows all of it):\n${df.map((l) => `  ${l}`).join("\n")}`
+    : `${title}: the same ${now.length} lines as the tree you have (${all} shows it again)`;
+}
 async function dropProbe(id?: string) {
   if (id) await stopProbes(runDir, id).catch(() => {});
 }
@@ -1751,6 +1784,7 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
       : `SESSION ENDED (${why}), ${secs}s watched${back ? ` · ${back}` : ""}.`,
     d.found.length ? `FOUND WHILE DRIVING (report these):\n${d.found.map((x) => `  ${x}`).join("\n")}` : "",
     d.hands ? `WHAT IT LOOKED LIKE (whole session, recording clock):\n${looked}` : `WHAT IT LOOKED LIKE — ${d.what}:\n${[...final.split("\n").filter((l) => /^(STOPPED|command exit|.*could not analyze)/.test(l)), runMenu(cap.dir, d.job.opts)].join("\n")}`,
+    cap.traceNote ?? "",
     `run: ${runName(cap.dir)} (eye_report {run:"${runName(cap.dir)}"} opens its menu later)`,
     quitLine,
   ].filter(Boolean).join("\n");
@@ -1888,7 +1922,7 @@ async function openDrive(p: any, out: string[]): Promise<string> {
     what = `${target!.name} ${w.what}${only ? ", its own windows only" : w.on_top ? "" : " (not the front window: what covers it is recorded too)"}`;
   }
   const idleS = p.idle_s ?? 30;
-  const common = { rect, display, only_pid: only, events_pid: target?.pid, under_pid: gpuPid, events: p.events, root: p.root,
+  const common = { rect, display, app_name: target?.name, only_pid: only, events_pid: target?.pid, under_pid: gpuPid, events: p.events, root: p.root,
     fps: p.fps, profile: p.profile === true ? (target ? { process: String(target.pid) } : undefined) : p.profile || undefined,
     motion_threshold: p.motion_threshold, split_gap_ms: p.split_gap_ms, refresh_hz: p.refresh_hz };
   const job = watchOnly
@@ -2282,12 +2316,12 @@ server.registerTool("eye_drive", {
   }
   if (p.look && !acting && d.hands && p.ax !== false) { d.look = await lookNow(d); d.stale = false; }
   if (p.look && d.web) {
-    out.push(`in the page now (screen points):\n${capLines(await pageTree(120), 90, "eye_inspect {page:true} shows all of it")}`);
+    out.push(sightText(d, "in the page now (screen points)", await pageTree(120), "eye_inspect {page:true}"));
   } else if (p.look) {
     const t = await axTree({ rect: d.job.rect, display: d.job.display, process: d.target ? String(d.target.pid) : undefined, mode: "basic" });
     const room = d.hands ? await driveRoom(d) : null;
     const where = room && "bounds" in room ? ` (the room the hand moves in: [${room.bounds[0].toFixed(0)},${room.bounds[1].toFixed(0)} ${room.bounds[2].toFixed(0)}×${room.bounds[3].toFixed(0)}], global points)` : " (global points)";
-    out.push(`in sight now${where}:\n${capLines(t.text, 90, "eye_inspect {process} shows all of it")}`);
+    out.push(t.ok ? sightText(d, `in sight now${where}`, t.text, "eye_inspect {process}") : t.text);
   }
   if (p.end) out.push(await endDrive("you ended it", p.quit));
   else {
@@ -2374,24 +2408,27 @@ async function glance(p: any): Promise<any> {
 
 // ---- reports
 
+/** An error that is an answer to the caller, not a defect: said without a stack. */
+class Told extends Error {}
+
 server.registerTool("eye_report", {
   title: "Analyze recordings",
-  description: "A run as a MENU (default: the open session's run, else the most recent one; run:\"<name>\" for another). {} = the headline and one line per section (N noticed, R facts, M motions, S main-thread stalls, F functions blamed, C CPU & energy, A what the hand did, E what the app told accessibility, U elements on screen, L layers that moved, X more readings). open:\"S\" lists a section, open:\"S1\" opens one thing with everything around it (the press before, the stall under it, the functions blamed, the layers that moved then with their tree, the element there). find:\"…\" searches all of it in plain words and ranks by what they ask: \"most cpu\", \"worst freeze\", \"stutter\", \"what blocked\", \"Save button\", \"after 2s\", \"between 1 and 2s\". Deeper tables: view summary · timeline · explain · hover · compare (runs) · probe (file).",
+  description: "A run as a MENU (default: the open session's run, else the most recent one; run:\"<name>\" for another). {} = the headline and one line per section (N noticed, R facts, M motions, S main-thread stalls, F functions blamed, C CPU & energy, A what the hand did, E what the app told accessibility, U elements on screen, L layers that moved, X more readings). open:\"S\" lists a section, open:\"S1\" opens one thing with everything around it (the press before, the stall under it, the functions blamed, the layers that moved then with their tree, the element there). find:\"…\" searches all of it in plain words and ranks by what they ask: \"most cpu\", \"worst freeze\", \"what blocked\", \"Save button\", \"between 1 and 2s\". Deeper tables: view stacks (what the main thread was doing, from_s to to_s) · summary · timeline · explain · hover · compare (runs) · probe (file).",
   inputSchema: {
-    open: z.string().optional().describe("A section letter (\"S\") or an id from the menu (\"S1\")."),
-    find: z.string().optional().describe("Plain words: a name on screen, a kind (freeze, stutter, cpu, function, element, event, tap, motion, layer), most/worst/first/last, after/before/at/between <n>s."),
-    view: z.enum(["menu", "summary", "timeline", "explain", "hover", "compare", "probe"]).optional(),
-    run: z.string().optional().describe("A run by the name its session ended on, or by its label (the newest so labelled). Default: the open session's, else the most recent."),
+    open: z.string().optional().describe("A section (\"S\") or an id from the menu (\"S1\")."),
+    find: z.string().optional().describe("Plain words: a name, a kind (freeze, stutter, cpu, function, element, motion, layer), most/worst/first/last, after/before/at/between <n>s."),
+    view: z.enum(["menu", "summary", "timeline", "stacks", "explain", "hover", "compare", "probe"]).optional(),
+    run: z.string().optional().describe("A run's name, or its exact label (this session's first). Default: the open session's, else the most recent."),
     csv: z.string().optional(),
     runs: z.array(z.union([z.string(), z.object({ run: z.string().optional(), csv: z.string().optional(), label: z.string().optional() })])).optional().describe("compare: run names or labels, the first is the baseline."),
     file: z.string().optional(),
     label: z.string().optional(), from_s: z.number().optional(), to_s: z.number().optional(),
     max_segments: z.number().int().optional().describe("summary: segments to list."),
     bin_ms: z.number().positive().optional().describe("timeline: bin size (default 50)."),
-    top: z.number().int().optional().describe("open (a section): rows (default 40) · find: per section (default 6) · explain: worst gaps (default 12) · hover: changes (default 200) · probe: layers (default 15)."),
+    top: z.number().int().optional().describe("Rows: a section 40 · find 6 per section · stacks 10 · explain 12 gaps · hover 200 · probe 15 layers."),
     gap_frames: z.number().optional().describe("explain: minimum gap in refreshes (default 3)."),
-    app_binary: z.string().optional().describe("explain: the app's binary name in stacks (default guessed)."),
-    match: z.array(z.string()).optional(), layer_id: z.number().int().optional(), max_rows: z.number().int().optional(),
+    app_binary: z.string().optional().describe("The app's binary in stacks (default guessed)."),
+    match: z.array(z.string()).optional().describe("stacks: a word on the stack · probe: layers by name."), layer_id: z.number().int().optional(), max_rows: z.number().int().optional(),
     split_ms: z.number().optional(), capture_csv: z.string().optional(),
     ...analysisOpts,
   },
@@ -2400,16 +2437,20 @@ server.registerTool("eye_report", {
   try {
     if (view === "compare") {
       if (!p.runs?.length) return fail("compare needs runs");
-      return text(compare(p.runs.map((r) => {
-        const ref = typeof r === "string" ? r : r.run ?? r.csv ?? "", dir = findRun(ref);
-        if (!dir) throw new Error(`no run named ${ref || "(nothing)"}`);
-        const { rows, meta } = loadRun(join(dir, "frames.csv"));
-        return { label: (typeof r === "string" ? undefined : r.label) ?? ref, a: analyze(rows, meta, p) };
-      })));
+      const heads: string[] = [];
+      const table = compare(p.runs.map((r) => {
+        const ref = typeof r === "string" ? r : r.run ?? r.csv ?? "", f = runNamed(ref);
+        if ("error" in f) throw new Told(f.error);
+        const { rows, meta } = loadRun(join(f.dir, "frames.csv")), label = (typeof r === "string" ? undefined : r.label) ?? ref;
+        if (!mine.has(runName(f.dir)) || f.also) heads.push(`${label} = ${headline(f.dir, mine.has(runName(f.dir)), f.also)}`);
+        return { label, a: analyze(rows, meta, p) };
+      }));
+      return text([table, ...heads].join("\n"));
     }
     const ref = p.run ?? p.csv;
-    const dir = ref ? findRun(ref) : drive?.job.capture.dir ?? (lastCsv() && dirname(lastCsv()!));
-    if (!dir) return fail(ref ? `no run named ${ref}` : "nothing has been recorded yet");
+    const found: Found = ref ? runNamed(ref) : drive ? { dir: drive.job.capture.dir, also: 0 } : newestRun();
+    if ("error" in found) return fail(found.error);
+    const dir = found.dir, title = headline(dir, mine.has(runName(dir)), found.also);
     p.csv = join(dir, "frames.csv");
     if (view === "probe") {
       let file = p.file ?? join(dir, "probe.ndjson");
@@ -2424,18 +2465,23 @@ server.registerTool("eye_report", {
     if (view === "menu") {
       const live = drive?.job.capture.dir === dir && running(drive.job);
       const ix = runIndex(dir, { ...p, live });
-      const head = live ? "(the session is still open: this is the run so far, ids can move as it grows)\n" : "";
+      const head = `${live ? "(the session is still open: this is the run so far, ids can move as it grows)\n" : ""}${p.open || p.find ? `${title}\n` : ""}`;
       if (p.open) return text(head + openText(ix, p.open, { top: p.top }));
       if (p.find) return text(head + findText(ix, p.find, { top: p.top }));
-      return text(head + menuText(ix, { title: `run ${basename(dir)}` }));
+      return text(head + menuText(ix, { title }));
     }
+    const told = (s: string) => text(`${title}\n${s}`);
     switch (view) {
-      case "timeline": return text(timeline(loadRun(p.csv).rows, p.bin_ms ?? 50, p.from_s, p.to_s));
-      case "explain": return text(explain(p.csv, p));
-      case "hover": return text(hoverTimeline(p.csv, p.top ?? 200, p.from_s, p.to_s) || "no hover log for this run (recorded with ax off?)");
-      default: return text(report(p.csv, p.label ?? runName(dir), p, p.max_segments));
+      case "timeline": return told(timeline(loadRun(p.csv).rows, p.bin_ms ?? 50, p.from_s, p.to_s));
+      case "stacks": {
+        const { rows, meta } = loadRun(p.csv);
+        return told(stacksText(loadSamples(dir, Number(meta.t0_mach ?? 0), Number(meta.t0_wall ?? 0), p.app_binary), rows[rows.length - 1]?.t ?? 0, { ...p, kinds: categorize }));
+      }
+      case "explain": return told(explain(p.csv, p));
+      case "hover": return told(hoverTimeline(p.csv, p.top ?? 200, p.from_s, p.to_s) || "no hover log for this run (recorded with ax off?)");
+      default: return told(report(p.csv, p.label ?? runName(dir), p, p.max_segments));
     }
-  } catch (e: any) { return fail(e.stack ?? e.message); }
+  } catch (e: any) { return fail(e instanceof Told ? e.message : e.stack ?? e.message); }
 });
 
 setProbeRoot(ROOT);

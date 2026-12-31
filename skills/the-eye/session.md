@@ -74,6 +74,11 @@ run, `eye_drive` (and `eye_snapshot {app}`) stops with the list and the choices:
 | `"relaunch"` | quit them all and start the target's .app fresh (or `app_path`) |
 | `"allow"` | go ahead |
 
+Decided without you, by the call that is about to drive the app: a copy left over from an earlier launch of the same
+build, or of an older build product, is quit and the reply says so. Never taken for one: copies started within 3s of
+each other, installed copies (`/Applications`), another `.app` outside build folders, and copies that host tests (the list marks those: quitting one fails its
+tests, so wait for them to end or pass `"allow"`). Between calls nothing is quit; a copy that turns up is only told.
+
 `eye_status {app}` lists the copies without doing anything.
 
 ## The user is asked

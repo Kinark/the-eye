@@ -254,14 +254,28 @@ function apps(): Proc[] {
 }
 const related = (a: Proc, b: Proc) => a.keys.some((k) => b.keys.includes(k));
 const newest = (l: Proc[]) => [...l].sort((a, b) => a.elapsed - b.elapsed)[0];
-const isBuild = (p: Proc) => !!p.app && /\/(DerivedData|Build\/Products)\//.test(p.app) && !/^(\/System|\/Applications|\/Users\/[^/]+\/Applications)\//.test(p.app);
+const installed = (p: Pick<Proc, "app">) => /^(\/System|\/Applications|\/Users\/[^/]+\/Applications)\//.test(p.app ?? "");
+const isBuild = (p: Proc) => !!p.app && /\/(DerivedData|Build\/Products)\//.test(p.app) && !installed(p);
+/** A copy that hosts unit or UI tests: started by a test run, gone when it ends. Its own environment says so. */
+const hosts = new Map<string, boolean>();
+export function testHost(p: Pick<Proc, "pid" | "exe">): boolean {
+  const key = `${p.pid} ${p.exe}`;
+  if (!hosts.has(key)) {
+    const r = spawnSync("/bin/ps", ["-Eww", "-o", "command=", "-p", String(p.pid)], { encoding: "utf8" });
+    hosts.set(key, /\sXCTest(ConfigurationFilePath|SessionIdentifier|BundlePath|BundleInjectPath)=|libXCTestBundleInject/.test(r.stdout ?? ""));
+  }
+  return hosts.get(key)!;
+}
+/** Launches this close together (s) are one act: copies meant to run side by side, none of them left over from before. */
+const TOGETHER_S = 3;
 /**
- * An older copy is stale, and safe to quit without asking, when a newer copy of the same thing has started: the same
- * .app relaunched (Xcode Run without stopping the old run, `open -n`), or a newer build product of the family while
- * the older one is a build product too. Copies the user may be using (anything outside build folders, e.g.
- * /Applications) are never stale: those still go through `duplicates`.
+ * An older copy is stale, and safe to quit without asking, when a newer copy of the same thing has started since: the
+ * same .app relaunched (Xcode Run without stopping the old run, `open -n`), or a newer build product of the family while
+ * the older one is a build product too. Never stale: copies started together, copies that host tests, and copies the
+ * user may be using (installed ones, and another .app outside build folders). Those go through `duplicates`.
  */
-const stale = (old: Proc, fresh: Proc) => old.elapsed >= fresh.elapsed && old.pid !== fresh.pid && (old.app === fresh.app || (isBuild(old) && isBuild(fresh)));
+export const stale = (old: Pick<Proc, "pid" | "exe" | "app" | "elapsed">, fresh: Pick<Proc, "pid" | "exe" | "app" | "elapsed">) => old.pid !== fresh.pid && !installed(old) && old.elapsed - fresh.elapsed >= TOGETHER_S
+  && (old.app === fresh.app || (isBuild(old as Proc) && isBuild(fresh as Proc))) && !testHost(old) && !testHost(fresh);
 /** pid quit as stale → the pid that replaced it, so calls naming the old pid follow the new launch. */
 const replaced = new Map<number, number>();
 function successor(pid: number): number | undefined {
@@ -269,16 +283,19 @@ function successor(pid: number): number | undefined {
   while (replaced.has(p) && seen++ < 20) p = replaced.get(p)!;
   return p !== pid && aliveP(p) ? p : undefined;
 }
-/** Quit every stale family member older than `fresh`. Returns a line for the tool output, or "". */
-async function retireStale(fresh: Proc, members: Proc[], background = false): Promise<string> {
+/**
+ * Quit every stale family member older than `fresh`. Returns a line for the tool output, or "". Only for a call that is
+ * about to drive the app: two copies do no harm while nobody presses or measures.
+ */
+async function retireStale(fresh: Proc, members: Proc[]): Promise<string> {
   const old = members.filter((p) => stale(p, fresh));
   if (!old.length) return "";
-  const left = await quit(old.map((p) => p.pid), { stale: true, background });
+  const left = await quit(old.map((p) => p.pid), { stale: true });
   const why = refusal;
   for (const p of old) if (!left.includes(p.pid)) replaced.set(p.pid, fresh.pid);
   const gone = old.filter((p) => !left.includes(p.pid));
   return [
-    gone.length ? `quit stale ${gone.map((p) => `${p.name} pid ${p.pid} (started ${fmtAge(p.elapsed)} ago)`).join(", ")}: a newer launch of the same build is running, ${fresh.name} pid ${fresh.pid}, which is the one to test now` : "",
+    gone.length ? `quit stale ${gone.map((p) => `${p.name} pid ${p.pid} (started ${fmtAge(p.elapsed)} ago)`).join(", ")}: a newer launch of the same build is running, ${fresh.name} pid ${fresh.pid}, which is the one to test now (duplicates:"allow" keeps both)` : "",
     left.length ? `could NOT quit stale pid ${left.join(", ")}${why ? ` (${why})` : ""}, so two copies are still running` : "",
   ].filter(Boolean).join("; ");
 }
@@ -286,15 +303,17 @@ async function retireStale(fresh: Proc, members: Proc[], background = false): Pr
 function pick(all: Proc[], proc: string | number): Proc | undefined {
   if (typeof proc === "number" || /^\d+$/.test(String(proc))) return all.find((p) => p.pid === Number(proc));
   const want = String(proc).toLowerCase();
-  return newest(all.filter((p) => p.name.toLowerCase() === want))
-    ?? newest(all.filter((p) => p.name.toLowerCase().includes(want)))
-    ?? newest(all.filter((p) => p.app?.toLowerCase().endsWith(`/${want}.app`)))
-    ?? newest(all.filter((p) => familyKeys(String(proc)).some((k) => p.keys.includes(k))));
+  // By name, a copy that hosts tests is meant only when there is no other.
+  const best = (l: Proc[]) => (l.length < 2 ? l[0] : newest(l.filter((p) => !testHost(p))) ?? newest(l));
+  return best(all.filter((p) => p.name.toLowerCase() === want))
+    ?? best(all.filter((p) => p.name.toLowerCase().includes(want)))
+    ?? best(all.filter((p) => p.app?.toLowerCase().endsWith(`/${want}.app`)))
+    ?? best(all.filter((p) => familyKeys(String(proc)).some((k) => p.keys.includes(k))));
 }
 
 export type InstancePolicy = "ask" | "quit_others" | "relaunch" | "allow";
 export type InstanceCheck = { ok: true; pid?: number; note?: string } | { ok: false; error: string; pid?: number; note?: string };
-const line = (p: Proc, mark = "") => `  pid ${p.pid}  ${p.name}  started ${fmtAge(p.elapsed)} ago  ${p.app}${mark}`;
+const line = (p: Proc, mark = "") => `  pid ${p.pid}  ${p.name}  started ${fmtAge(p.elapsed)} ago  ${p.app}${testHost(p) ? "  (hosting tests)" : ""}${mark}`;
 
 /** Every running member of `proc`'s family (the target first), or null when nothing matches. */
 export function familyOf(proc: string | number): { target: Proc; others: Proc[] } | null {
@@ -318,17 +337,15 @@ export const notQuit = (left: number[]) => `could not quit pid ${left.join(", ")
 /**
  * Quit apps. The user is asked first (question mode, ask.ts) when a pid is an Xcode run session, or a copy outside
  * build folders that is neither a stale launch nor one this server started: those may be theirs. `stale`: older launches a newer one replaced.
- * `background`: nobody called for this (the launch watcher), so nothing is asked and such a pid is left running.
  */
-async function quit(pids: number[], o: { stale?: boolean; background?: boolean } = {}) {
+async function quit(pids: number[], o: { stale?: boolean } = {}) {
   pids = pids.filter(aliveP);
   refusal = "";
   if (!pids.length) return [];
   const procs = apps().filter((p) => pids.includes(p.pid));
   const xcode = pids.filter(underXcode);
-  const theirs = xcode.length > 0 || (!o.stale && procs.some((p) => !isBuild(p) && !(ours.has(p.pid) && !o.background)));
+  const theirs = xcode.length > 0 || (!o.stale && procs.some((p) => !isBuild(p) && !ours.has(p.pid)));
   const name = procs.find((p) => xcode.includes(p.pid))?.name ?? procs[0]?.name ?? `pid ${pids[0]}`;
-  if (theirs && o.background) { refusal = "it may be in use, and nothing is asked in the background"; return pids; }
   refusal = await mayKill(!theirs ? undefined : xcode.length ? `Kill ${name}'s Xcode run session?` : `Quit ${name}?`);
   if (refusal) return pids;
   for (const pid of pids) { try { process.kill(pid, "SIGTERM"); } catch {} }
@@ -390,7 +407,7 @@ async function checkFamily(proc: string | number, policy: InstancePolicy, appPat
   if (!others.length) return { ok: true, pid: target.pid };
   if (policy === "ask") {
     // Stale copies (older launches of the same build) never need a decision: the newest launch wins.
-    const all = [target, ...others], fresh = newest(all);
+    const all = [target, ...others], fresh = newest(all.filter((p) => !testHost(p))) ?? target;
     const note = await retireStale(fresh, all);
     if (note) {
       const left = familyOf(fresh.pid);
@@ -407,24 +424,28 @@ async function checkFamily(proc: string | number, policy: InstancePolicy, appPat
 }
 
 export function conflictText(target: Proc, others: Proc[]) {
-  const n = others.length + 1;
+  const n = others.length + 1, tests = [target, ...others].filter(testHost);
   return [
     `STOPPED: ${n} copies of ${target.name}'s app are running (same app or another build of it). They all draw on screen and answer`,
     `accessibility, so presses, probes and measurements could hit the wrong one:`,
     line(target, "  ← target (the pid you named, else the newest launch)"),
     ...others.map((p) => line(p)),
+    tests.length ? `pid ${tests.map((p) => p.pid).join(", ")} ${tests.length > 1 ? "belong" : "belongs"} to a test run: quitting ${tests.length > 1 ? "them" : "it"} fails those tests. ${tests.length > 1 ? "They are" : "It is"} gone by ${tests.length > 1 ? "themselves" : "itself"} when they end, so wait for that, or allow.` : "",
     `Decide, then call again with one of:`,
     `  duplicates:"quit_others"  keep pid ${target.pid}, quit the other ${others.length}`,
     `  duplicates:"relaunch"     quit all ${n}, start ${target.app} fresh (add app_path to start a different build, e.g. the one you just built)`,
     `  duplicates:"allow"        test with all of them running`,
     `  or stop the test and ask the user (one of these may be the user's own copy). eye_status {app} lists them; eye_drive {app: pid, quit:true} quits one.`,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 // ---- watching: new launches of a family while this server is testing it
+//
+// It only tells. Nothing is quit here: whoever started that copy (a test run with four hosts, an Xcode Run, the user)
+// was not asking this server, and no call is waiting for the screen. What is stale is quit by the next call that drives.
 
 const watched = new Map<string, { name: string; keys: string[]; pids: Set<number> }>();
-const events: { t: number; text: string }[] = [];
+const events: { t: number; text: string; pid: number }[] = [];
 let watcher: NodeJS.Timeout | undefined;
 export function watch(p: Proc) {
   const key = p.keys[0];
@@ -432,37 +453,25 @@ export function watch(p: Proc) {
   for (const q of apps()) if (q.keys.some((k) => w.keys.includes(k))) w.pids.add(q.pid);
   watched.set(key, w);
   if (!watcher) {
-    let busy = false;
-    watcher = setInterval(async () => {
-      if (busy) return; // a quit in progress takes up to ~3.5s
-      busy = true;
-      try {
-        const now = apps();
-        for (const w of watched.values()) {
-          const fam = now.filter((q) => q.keys.some((k) => w.keys.includes(k)));
-          for (const q of fam) if (!w.pids.has(q.pid)) {
-            w.pids.add(q.pid);
-            if (fam.length < 2) continue;
-            // A newer launch of the same build: the old copy is stale, quit it now instead of leaving two on screen.
-            const note = await retireStale(q, fam, true);
-            const left = familyOf(q.pid);
-            if (note) events.push({ t: Date.now(), text: note });
-            if (left?.others.length) events.push({ t: Date.now(), text: `another copy of ${w.name}'s app launched: ${q.name} pid ${q.pid} (${left.others.length + 1} running now: ${[left.target, ...left.others].map((f) => f.pid).join(", ")})` });
-          }
-          for (const pid of [...w.pids]) if (!fam.some((q) => q.pid === pid) && !aliveP(pid)) w.pids.delete(pid);
+    watcher = setInterval(() => {
+      const now = apps();
+      for (const w of watched.values()) {
+        const fam = now.filter((q) => q.keys.some((k) => w.keys.includes(k)));
+        for (const q of fam) if (!w.pids.has(q.pid)) {
+          w.pids.add(q.pid);
+          if (fam.length > 1 && !testHost(q)) events.push({ t: Date.now(), pid: q.pid, text: `another copy of ${w.name}'s app launched: ${q.name} pid ${q.pid} (${fam.length} running now: ${fam.map((f) => f.pid).join(", ")})` });
         }
-      } finally { busy = false; }
+        for (const pid of [...w.pids]) if (!fam.some((q) => q.pid === pid) && !aliveP(pid)) w.pids.delete(pid);
+      }
     }, 750);
     watcher.unref();
   }
 }
 export function watchPid(pid: number) { const f = familyOf(pid); if (f) watch(f.target); }
-/** Launch warnings since `since` (ms epoch), for peek/stop/act outputs. */
-export function instanceEvents(since: number) { return events.filter((e) => e.t >= since).map((e) => `⚠ ${new Date(e.t).toLocaleTimeString()} ${e.text}`); }
 let reported = 0;
-/** Launch warnings not shown yet; every tool output appends them, so the agent hears about a new copy right away. */
+/** Launch warnings not shown yet, of copies that are still there; every tool output appends them, so the agent hears about a new copy right away. */
 export function freshEvents(): string[] {
-  const out = events.slice(reported).map((e) => `⚠ ${new Date(e.t).toLocaleTimeString()} ${e.text}${e.text.startsWith("another copy of ") ? ` — eye_status {app:"${e.text.split("'s app")[0].replace("another copy of ", "")}"} for the choices` : ""}`);
+  const out = events.slice(reported).filter((e) => aliveP(e.pid)).map((e) => `⚠ ${new Date(e.t).toLocaleTimeString()} ${e.text}${e.text.startsWith("another copy of ") ? ` — eye_status {app:"${e.text.split("'s app")[0].replace("another copy of ", "")}"} for the choices` : ""}`);
   reported = events.length;
   return out;
 }

@@ -19,7 +19,7 @@ function run(name, frames, extra = {}) {
   for (let i = 0; i < 30; i++) { t += P; L.push(`${t.toFixed(5)},i,,,,,,,,,,,,,`); } // a still lead-in
   for (const f of frames) {
     t += (f.dt ?? 1) * P;
-    L.push(`${t.toFixed(5)},c,${((f.dt ?? 1) * P * 1000).toFixed(3)},1,${f.frac ?? 0.05},${f.luma ?? 100},0,0,${f.w},40,${f.w},40,0,0,0`);
+    L.push(`${t.toFixed(5)},c,${((f.dt ?? 1) * P * 1000).toFixed(3)},${f.diff ?? 1},${f.frac ?? 0.05},${f.luma ?? 100},0,0,${f.w},40,${f.w},40,0,0,0`);
     if (f.rest) for (let i = 0; i < f.rest; i++) { t += P; L.push(`${t.toFixed(5)},i,,,,,,,,,,,,,`); }
   }
   for (let i = 0; i < 40; i++) { t += P; L.push(`${t.toFixed(5)},i,,,,,,,,,,,,,`); }
@@ -77,6 +77,24 @@ const hidden = ease(60);
 hidden.splice(30, 0, { w: hidden[29].w, frac: 0, dt: 6 }, { w: hidden[29].w, frac: 0, dt: 7 });
 hidden[32].dt = 5;
 check("freeze hidden behind identical frames", run("hidden", hidden), "broken", "HUNG 150ms (18 refreshes");
+
+// Two motions with 133ms of rest between them (measured on a real app: tiles land, a fade runs out, the next motion
+// starts): not a freeze, though the silence is shorter than what splits motions by itself. The change per frame says so.
+const out = [0.056, 0.045, 0.073, 0.07, 0.062, 0.075, 0.055, 0.049, 0.045, 0.037, 0.028, 0.02, 0.007], into = [0.1, 0.108, 0.112, 0.201, 0.189, 0.319, 0.457, 0.678, 0.712, 0.648, 0.665, 0.4, 0.2, 0.1];
+const two = (a, b, dt = 16) => [...a.map((diff, i) => ({ diff, dt: 2, w: 200 + i })), ...b.map((diff, i) => ({ diff, dt: i ? 2 : dt, w: 260 + 20 * i }))];
+check("a rest between two motions", run("rest", two(out, into)), "minor", "at rest 133ms at 0.47s, between motion 1 and motion 2", "motion 2:", "!HUNG", "!FROZE");
+check("the same, a fade that ends a little higher", run("rest2", two([0.053, 0.065, 0.069, 0.067, 0.06, 0.054, 0.051, 0.048, 0.037, 0.03, 0.022, 0.012], into, 15)), "minor", "at rest 125ms", "!HUNG");
+check("the same, and the second one started late", run("late", two(out, into), { "stalls.json": JSON.stringify({ name: "Demo", pid: 1, from: 990, to: 1100, threshold_ms: 10.4, stacks: true,
+  stalls: [{ t: 1000.5, ms: 60, n: 9, app: [["Model.plan()", 9]], leaf: [], stack: [] }] }) }), "minor", "it may have started late: main thread was blocked 60.0ms", "!HUNG");
+check("cut off at speed, then a leap to catch up: a freeze", run("cutoff", two(out.slice(0, 9), [0.6, 0.075, 0.07, 0.06, 0.05, 0.04, 0.03, 0.02, 0.01])), "broken", "HUNG 133ms", "!at rest");
+check("a steady motion that stood still and went on: a freeze", run("steady", two(Array(16).fill(0.1), Array(16).fill(0.1))), "broken", "HUNG 133ms", "!at rest");
+check("a flicker after the motion was over", run("flicker", [...[0.1, 0.2, 0.35, 0.34, 0.35, 0.61, 0.23, 0.22, 0.12, 0.11, 0.08, 0.049, 0.018, 0.004, 0.012].map((diff, i) => ({ diff, dt: 2, w: 200 + i })), { diff: 0.016, dt: 15, w: 215 }, { diff: 0.017, dt: 2, w: 215 }]), "minor", "!HUNG");
+const beat = Array.from({ length: 28 }, (_, i) => ({ diff: [0.13, 0.54, 0.83, 0.98, 0.45][i % 5], dt: 8, w: 200 + (i % 5) }));
+check("a loop of fifteen steps a second is one motion, not a row of rests", run("beat", beat), "minor", "the motion:", "!at rest", "!motion 2");
+const loop = Array(30).fill(0.045); loop[24] = 2.057;
+check("a small steady animation that stood still, a pop elsewhere just before: a freeze", run("loop", [...loop, 0.03, ...Array(16).fill(0.047)].map((diff, i) => ({ diff, dt: i === 30 ? 12 : 1, w: 200 }))), "broken", "HUNG 100ms", "!at rest");
+check("slowing down but far from over, one image late on the way: a freeze", run("slowing", [...[0.6, 0.65, 0.73, 0.75, 0.63, 0.62, 0.6, 0.57, 0.54, 0.54, 0.35, 0.341, 0.166].map((diff, i) => ({ diff, dt: i === 11 ? 2 : 1, w: 200 + i })), ...[0.163, 0.177, 0.317, 0.485, 0.504, 0.58, 0.6, 0.59].map((diff, i) => ({ diff, dt: i ? 1 : 13, w: 220 + i }))]), "broken", "HUNG 108ms", "!at rest");
+check("a tail that already came late: a freeze", run("latetail", [...two(out.slice(0, 10), []), { diff: 0.028, dt: 5, w: 210 }, { diff: 0.02, dt: 5, w: 211 }, { diff: 0.007, dt: 5, w: 212 }, ...into.map((diff, i) => ({ diff, dt: i ? 2 : 14, w: 260 + 20 * i }))]), "broken", "HUNG", "!at rest");
 
 check("nothing", run("still", []), "still", "NOTHING MOVED", "!pixel answered");
 

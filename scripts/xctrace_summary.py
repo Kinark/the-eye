@@ -63,7 +63,8 @@ if "time-profile" in schemas:
         # Resolve every child so later refs work, but keep only the main thread.
         for c in row: resolve(c)
         if t is None or not str(thread).startswith("Main Thread"): continue
-        samples.append([round(start_wall + int(t) / 1e9, 6), [s for s in stack if s is not None][:40]])
+        # Whole stacks: a SwiftUI layout is easily 100 frames deep, and what it was laid out for is at the outer end.
+        samples.append([round(start_wall + int(t) / 1e9, 6), [s for s in stack if s is not None][:512]])
 
 if "hitches" in schemas:
     by_id = {}

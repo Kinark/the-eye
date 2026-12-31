@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { analyze, loadRun, type Row } from "./analyze.ts";
 import { loadActions as noticeActions, loadSaid, loadStalls, placeSaid, whyGap } from "./notice.ts";
+import { appBinary } from "./stacks.ts";
 
 type Cursor = { t: number; x: number; y: number; buttons: number; pid: number; role: string; label: string };
 type Action = { t0: number; t1: number; op: string; note?: string; x?: number; y?: number };
@@ -84,7 +85,7 @@ export function explain(csv: string, o: ExplainOptions = {}): string {
   // Profile on the same clock.
   const samp = prof ? prof.samples.map(([w, st]) => ({ t: w - t0Wall, st })) : [];
   const sT = samp.map((s) => s.t);
-  const appBin = o.app_binary ?? (prof ? guessAppBinary(prof) : "");
+  const appBin = o.app_binary ?? (prof ? appBinary(prof) : "");
   const frameName = (i: number) => prof!.frames[i]?.[0] ?? "?";
   const frameBin = (i: number) => prof!.frames[i]?.[1] ?? "?";
   const sampleInterval = samp.length > 1 ? Math.max(0.0005, median(samp.slice(1, 2000).map((s, i) => s.t - samp[i].t))) : 0.001;
@@ -203,7 +204,7 @@ const BORING = /^(main|DYLD-STUB|__swift_|specialized _ArrayBuffer|outlined |\?|
 /** Coarse kinds of main-thread work, matched anywhere in a sample's stack. */
 const CATEGORIES: [string, RegExp][] = [
   ["event handling", /sendEvent|_handleMouse|mouseMoved|scrollWheel|NSTrackingArea|_routeEvent|dispatchEvent/],
-  ["SwiftUI view body", /\.body\.getter/],
+  ["SwiftUI view body", /\.body(\.getter|$)|ViewBodyAccessor\.updateBody/],
   ["SwiftUI layout", /sizeThatFits|placeSubviews|LayoutComputer|ViewLayoutEngine|lengthThatFits|explicitAlignment|_layout|UnaryLayout|StackLayout/],
   ["AttributeGraph update", /AG::Graph|AGGraph|AG::Subgraph|updateValue/],
   ["accessibility", /Accessibility/],
@@ -215,20 +216,12 @@ const CATEGORIES: [string, RegExp][] = [
   ["SwiftData / CoreData", /SwiftData|NSManagedObject|PersistentModel|ModelContext|CoreData/],
   ["timers / runloop", /CFRunLoopTimer|__CFRunLoopDoTimer|DisplayLink|CVDisplayLink/],
 ];
-function categorize(names: string[]): Set<string> {
+export function categorize(names: string[]): Set<string> {
   const s = new Set<string>();
   for (const [k, re] of CATEGORIES) if (names.some((n) => re.test(n))) s.add(k);
   return s;
 }
 
-function guessAppBinary(p: Profile): string {
-  const c = new Map<string, number>();
-  for (const [, st] of p.samples.slice(0, 5000)) for (const f of st) {
-    const b = p.frames[f]?.[1] ?? "";
-    if (b && !/^(lib|Swift|AttributeGraph|CoreFoundation|AppKit|QuartzCore|Foundation|Combine|CoreGraphics|Metal|dyld|HIToolbox|SkyLight|CoreAnimation|IOKit|CoreText|CoreServices|\?)/.test(b) && !b.endsWith(".dylib")) c.set(b, (c.get(b) ?? 0) + 1);
-  }
-  return [...c].sort((x, y) => y[1] - x[1])[0]?.[0] ?? "";
-}
 function median(v: number[]) { const s = [...v].sort((a, b) => a - b); return s[Math.floor(s.length / 2)] ?? 0; }
 function short(f: string) { return f.replace(/\(.*?\)/g, "()").replace(/closure #\d+ in /g, "λ ").slice(0, 110); }
 export type { Row };

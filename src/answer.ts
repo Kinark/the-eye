@@ -254,3 +254,27 @@ export function pressLine(p: Press, how: string, v: Verdict | null): string {
   return `● ${how} ${p.what}${at} → ${said}`;
 }
 export const dead = (v: Verdict | null) => v?.state === "lit" || v?.state === "none";
+
+/**
+ * Two printings of an element tree: what came, went and changed, one line each. [] = the same. null = so much of it is
+ * different that the whole new one is the shorter thing to read. A line that differs only in where it is or in its value
+ * is one thing that changed.
+ */
+export function treeChanges(was: string[], now: string[]): string[] | null {
+  const count = (v: string[]) => { const m = new Map<string, number>(); for (const l of v) m.set(l.trim(), (m.get(l.trim()) ?? 0) + 1); return m; };
+  const a = count(was), b = count(now), only = (v: string[], other: Map<string, number>) => {
+    const left = new Map(other), out: string[] = [];
+    for (const l of v.map((x) => x.trim())) { const n = left.get(l) ?? 0; if (n > 0) left.set(l, n - 1); else out.push(l); }
+    return out;
+  };
+  const went = only(was, b), came = only(now, a), name = (l: string) => l.replace(/ = .*?(?= \[-?\d|$)/, "").replace(/ \[-?\d[^\]]*\]/, "").replace(/ \((?:disabled|focused|selected|,)+\)/, "");
+  const L: string[] = [];
+  for (const l of came) {
+    const i = went.findIndex((x) => name(x) === name(l));
+    if (i < 0) { L.push(`+ ${l}`); continue; }
+    const at = / \[-?\d[^\]]*\]/.exec(went.splice(i, 1)[0])?.[0] ?? "", here = / \[-?\d[^\]]*\]/.exec(l)?.[0] ?? "";
+    L.push(`~ ${l}${at && at !== here ? `, was${at}` : ""}`);
+  }
+  L.push(...went.map((l) => `− ${l}`));
+  return L.length > Math.max(12, 0.5 * now.length) ? null : L;
+}

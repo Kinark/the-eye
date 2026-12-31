@@ -124,6 +124,6 @@ happened and on what; where the hand is now and the state of what is under it
 (disabled, selected, value, help); if it is still flying, what lies ahead on its line and in how many
 milliseconds. Then, as after every call: the screen (moving or still), what a viewer noticed during this call, what
 the app told accessibility. The element tree is shown when a session with a hand opens
-(`look:true` shows it again): take the names for the next wing from it.
+(`look:true` later shows what changed in it since; `eye_inspect {process}` all of it): take the names for the next wing from it.
 
 A wing that cannot be read is not flown at all: the reply names the word and nothing is sent.

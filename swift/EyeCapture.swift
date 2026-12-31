@@ -42,8 +42,22 @@ func fail(_ msg: String) -> Never {
     print(json(["error": msg]))
     exit(1)
 }
+/// Never throws: JSONSerialization raises an exception Swift cannot catch on a NaN or an infinity, and accessibility
+/// hands those out as frames (a SwiftUI view with an unbounded size). They are written as null.
 func json(_ o: Any) -> String {
-    String(data: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), encoding: .utf8)!
+    let ok = JSONSerialization.isValidJSONObject(o) ? o : writable(o)
+    return String(data: try! JSONSerialization.data(withJSONObject: ok, options: [.sortedKeys]), encoding: .utf8)!
+}
+/// `o` with everything JSON has no word for replaced: a number that is not finite by null, an unknown thing by its description.
+private func writable(_ o: Any) -> Any {
+    switch o {
+    case let d as [String: Any]: return d.mapValues(writable)
+    case let a as [Any]: return a.map(writable)
+    case let s as String: return s
+    case let n as NSNumber: return n.doubleValue.isFinite ? n : NSNull()
+    case is NSNull: return o
+    default: return String(describing: o)
+    }
 }
 func parseRect(_ s: String?) -> CGRect? {
     guard let p = s?.split(separator: ",").compactMap({ Double($0.trimmingCharacters(in: .whitespaces)) }), p.count == 4 else { return nil }
@@ -550,6 +564,16 @@ enum AXI {
         return out
     }
     static func isElement(_ v: CFTypeRef) -> Bool { CFGetTypeID(v) == AXUIElementGetTypeID() }
+    /// What can be done to an element, by name. A custom action (SwiftUI's `.accessibilityAction(named:)`) comes as a
+    /// printed object, "Name:Move Left⏎Target:0x0⏎Selector:(null)": only its name says anything.
+    static func actions(_ el: AXUIElement) -> [String]? {
+        var acts: CFArray?
+        guard AXUIElementCopyActionNames(el, &acts) == .success, let a = acts as? [String], !a.isEmpty else { return nil }
+        return a.map { n in
+            guard n.hasPrefix("Name:") else { return n.replacingOccurrences(of: "AX", with: "", options: .anchored) }
+            return String(n.dropFirst(5).prefix { !$0.isNewline })
+        }
+    }
     static func bool(_ v: CFTypeRef?) -> Bool? {
         guard let v else { return nil }
         if CFGetTypeID(v) == CFBooleanGetTypeID() { return CFBooleanGetValue((v as! CFBoolean)) }
@@ -567,7 +591,9 @@ enum AXI {
         let clean = s.replacingOccurrences(of: "\n", with: "⏎")
         return clean.count > max ? String(clean.prefix(max)) + "…" : clean
     }
-    static func geometry(_ v: CFTypeRef) -> [Double]? {
+    /// nil for a place or size that is not a number (an unbounded SwiftUI view has one): it is nowhere on the screen.
+    static func geometry(_ v: CFTypeRef) -> [Double]? { numbers(v).flatMap { $0.allSatisfy(\.isFinite) ? $0 : nil } }
+    private static func numbers(_ v: CFTypeRef) -> [Double]? {
         guard CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
         let a = v as! AXValue
         switch AXValueGetType(a) {
@@ -660,10 +686,7 @@ enum AXI {
             else { extra[key] = "<\(CFCopyTypeIDDescription(CFGetTypeID(v)) as String? ?? "?")>" }
         }
         if !extra.isEmpty { o["attributes"] = extra }
-        var acts: CFArray?
-        if AXUIElementCopyActionNames(el, &acts) == .success, let a = acts as? [String], !a.isEmpty {
-            o["actions"] = a.map { $0.replacingOccurrences(of: "AX", with: "", options: .anchored) }
-        }
+        if let a = actions(el) { o["actions"] = a }
         var pn: CFArray?
         if AXUIElementCopyParameterizedAttributeNames(el, &pn) == .success, let p = pn as? [String], !p.isEmpty { o["parameterized_attributes"] = p }
         let p = pid(el)
@@ -697,7 +720,7 @@ enum AXI {
         if n["focused"] as? Bool == true { flags.append("focused") }
         if n["selected"] as? Bool == true { flags.append("selected") }
         if !flags.isEmpty { s += " (\(flags.joined(separator: ",")))" }
-        if let a = n["actions"] as? [String], !a.isEmpty { s += " {\(a.joined(separator: ","))}" }
+        if let a = n["actions"] as? [String], !a.isEmpty { s += " {\(a.prefix(8).joined(separator: ","))\(a.count > 8 ? ", … \(a.count - 8) more" : "")}" }
         return s
     }
 
@@ -713,12 +736,7 @@ enum AXI {
         var n = node(vals, maxText: full ? 200 : 60)
         let role = n["role"] as? String ?? "?"
         let boring = !full && depth > 0 && boringRoles.contains(role) && label(n) == nil
-        if full {
-            var acts: CFArray?
-            if AXUIElementCopyActionNames(el, &acts) == .success, let a = acts as? [String], !a.isEmpty {
-                n["actions"] = a.map { $0.replacingOccurrences(of: "AX", with: "", options: .anchored) }
-            }
-        }
+        if full, let a = actions(el) { n["actions"] = a }
         var childIndent = indent
         if !boring { st.lines.append(line(n, indent)); st.nodes += 1; childIndent += 1 }
         let kids = (vals[kAXChildrenAttribute] as? [AnyObject] ?? []).filter(isElement)
@@ -780,10 +798,13 @@ enum AXI {
                     .filter { frame(many($0, [kAXPositionAttribute, kAXSizeAttribute]))?.intersects(rect) ?? false }
                 for w in wins { add(w, pid) }
                 if wins.isEmpty {
-                    // Borderless panels are often missing from AXWindows: hit-test the rect inside the app.
-                    var el: AXUIElement?
-                    if AXUIElementCopyElementAtPosition(app, Float(rect.midX), Float(rect.midY), &el) == .success, let el {
-                        add(windowRoot(of: el), pid)
+                    // Borderless panels are often missing from AXWindows: hit-test the app where the window server has
+                    // a window of its, and in the middle of the rect.
+                    let seen = infos.filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid && $0[kCGWindowIsOnscreen as String] as? Bool == true }
+                        .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }.filter { $0.intersects(rect) && $0.width > 8 && $0.height > 8 }
+                    for q in seen.prefix(8).map({ CGPoint(x: $0.midX, y: $0.midY) }) + [CGPoint(x: rect.midX, y: rect.midY)] {
+                        var el: AXUIElement?
+                        if AXUIElementCopyElementAtPosition(app, Float(q.x), Float(q.y), &el) == .success, let el { add(windowRoot(of: el), pid) }
                     }
                 }
             }
@@ -4546,6 +4567,11 @@ func cmdInput() {
             if let r = c["rect"] as? [NSNumber], r.count == 4 {
                 let origin = (c["display"] as? NSNumber).map { CGDisplayBounds($0.uint32Value).origin } ?? .zero
                 rect = CGRect(x: r[0].doubleValue + origin.x, y: r[1].doubleValue + origin.y, width: r[2].doubleValue, height: r[3].doubleValue)
+            } else if process != nil, c["x"] == nil {
+                // An app and no place: its windows, wherever they and the pointer are.
+                var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+                CGGetActiveDisplayList(16, &ids, &n)
+                rect = ids.prefix(Int(n)).map(CGDisplayBounds).reduce(CGRect.null) { $0.union($1) }
             } else {
                 // The window under a point: AX hit-test (CG's topmost window can be a transparent full-screen one).
                 let p = CGPoint(x: num("x", pointer().x), y: num("y", pointer().y))

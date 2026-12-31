@@ -195,7 +195,7 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
     const gapMs = prevEnd ? (s.start_s - prevEnd.end) * 1000 : 0, startDir = Math.sign(v[Math.min(2, v.length - 1)] - v[0]);
     const starved = prevEnd !== null && fr[0].interval >= 2.9 * period
       && complete.every((r) => r.t <= prevEnd!.end + 1e-6 || r.t >= s.start_s - 1e-6 || r.interval >= 2.9 * period);
-    if (prevEnd && prevEnd.atSpeed && starved && gapMs <= 1500 && !restedUntilInput(prevEnd.end, s.start_s)
+    if (prevEnd && prevEnd.atSpeed && !s.rested_ms && starved && gapMs <= 1500 && !restedUntilInput(prevEnd.end, s.start_s)
       && (prevEnd.dir === 0 || (prevEnd.d === d && prevEnd.dir === startDir))) {
       const why = whyFroze(prevEnd.end, s.start_s);
       // Certain when the edge carried on the same way, or when the app's own main thread was blocked right then.
@@ -203,6 +203,13 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
       P.push({ t: prevEnd.end, from: prevEnd.end, to: s.start_s, sev, kind: "freeze",
         text: `${word(sev)} ${ms(gapMs)} (${Math.round(gapMs / period)} refreshes) at ${at(prevEnd.end)}: motion ${si} stopped dead${prevEnd.dir ? ` at ${pt(prevEnd.value)}` : ""} and motion ${si + 1} carried on from there — one motion, torn in two`,
         why });
+    }
+
+    // A rest between two motions is no defect, however short: said as what it is, so that nobody looks for a hang there.
+    if (s.rested_ms && si > 0) {
+      const from = s.start_s - s.rested_ms / 1000, held = whyGap(stalls, t0Mach, from, s.start_s).find((w) => /blocked/.test(w));
+      P.push({ t: from, from, to: s.start_s, sev: 0, kind: "rest",
+        text: `at rest ${ms(s.rested_ms)} at ${at(from)}, between motion ${si} and motion ${si + 1}: the first had run out and the second starts from nothing, so not a freeze${held ? ` (it may have started late: ${held})` : ""}` });
     }
 
     // 1b. Freezes inside the motion: the picture stood still for 3+ refreshes (and well beyond its own cadence).

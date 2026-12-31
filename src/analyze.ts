@@ -72,6 +72,8 @@ export type Segment = {
   hitches: number; long_hitches: number;
   extent: { w_from: number; w_to: number; w_min: number; w_max: number; h_from: number; h_to: number; h_min: number; h_max: number };
   velocity_jumps: number;
+  /** Set when a short rest, and not a longer pause, parts it from the motion before: how long the picture stood. */
+  rested_ms?: number;
 };
 
 export type Analysis = {
@@ -86,6 +88,34 @@ export type Analysis = {
     hitches: number; long_hitches: number; hitches_per_s: number; velocity_jumps: number;
   } | null;
 };
+
+/**
+ * Two motions with a short rest between them, or one motion that froze? In the numbers both are a silence of a few
+ * refreshes. `rs` are the frames that moved, the silence lies before rs[i]. It was a rest when the motion before it had
+ * run out, its frames on time to the end: each changed less than the last and the next would have changed nothing, or
+ * they had been next to nothing already. And what follows starts from nothing, each frame changing more. A freeze
+ * breaks off at speed, or in a tail that was already late, and its first frame back is the largest, because it carries
+ * everything that was missed.
+ */
+export function restedBefore(rs: Row[], i: number, period: number): boolean {
+  if (i < 6) return false;
+  // On time for this motion's own rhythm: one that draws at 60 on a 120Hz display is not late at 25ms.
+  const before = rs.slice(Math.max(0, i - 40), i), late = Math.max(2.9 * period, 2.2 * q(before.map((r) => r.interval), 0.5));
+  if (rs[i].interval < late || rs.slice(i - 3, i).some((r) => r.interval >= late)) return false;
+  const next = rs[i].diff, ok = before.filter((r) => r.interval < late), level = q(ok.map((r) => r.diff), 0.5);
+  // Read twice, as the change per image and per refresh: a single image that came late or early misleads one of them.
+  // The peak leaves out the very largest: a pop elsewhere is not this motion's speed.
+  const reads = (f: (r: Row) => number) => {
+    const [c, b, a] = rs.slice(i - 3, i).map(f), peak = q(ok.map(f), 0.95);
+    return { ends: 2 * a - b <= 0.05 * peak, falls: a <= b && b <= c && a <= 0.6 * c && a <= 0.25 * peak, still: Math.max(a, b) <= Math.min(0.05 * peak, 0.3 * level), peak };
+  };
+  const image = reads((r) => r.diff), refresh = reads((r) => r.diff / Math.max(1, r.interval / period));
+  const ranOut = image.falls && image.ends && refresh.ends, still = image.still, peak = image.peak;
+  if (!ranOut && !still) return false;
+  const after = Math.max(0, ...rs.slice(i + 1, i + 7).map((r) => r.diff));
+  if (rs.length - i < 4) return Math.max(next, after) <= 0.1 * peak; // too little to be a motion: a flicker once it was over
+  return after >= 1.5 * next || (still && next <= 0.1 * peak);
+}
 
 export function analyze(rows: Row[], meta: Meta, o: Options = {}): Analysis {
   const hz = o.refresh_hz ?? (typeof meta.refresh_hz === "number" ? meta.refresh_hz : 120);
@@ -110,6 +140,17 @@ export function analyze(rows: Row[], meta: Meta, o: Options = {}): Analysis {
     cur.push(r);
   }
   if (cur.length) groups.push(cur);
+  const rests = new Map<Row, number>();
+  // A silence shorter than that ends a motion as well when it was a rest (under 50ms nobody sees one).
+  for (let g = 0; g < groups.length; g++) {
+    const v = groups[g];
+    for (let i = 1; i < v.length; i++) {
+      if (v[i].interval < Math.max(50, 2.9 * period) || !restedBefore(v, i, period)) continue;
+      groups.splice(g, 1, v.slice(0, i), v.slice(i));
+      rests.set(v[i], v[i].interval);
+      break; // the second part is looked at next
+    }
+  }
 
   // Prefer the top-anchored extent (robust to unrelated changes in the region) when recorded.
   const anchoredRun = complete.some(r => r.aw > 0);
@@ -159,7 +200,7 @@ export function analyze(rows: Row[], meta: Meta, o: Options = {}): Analysis {
       hitches: gaps.filter(x => x >= 1.5 * period).length, long_hitches: gaps.filter(x => x >= 3 * period).length,
       extent: { w_from: ws[0], w_to: ws[ws.length - 1], w_min: Math.min(...ws), w_max: Math.max(...ws),
         h_from: hs[0], h_to: hs[hs.length - 1], h_min: Math.min(...hs), h_max: Math.max(...hs) },
-      velocity_jumps: jumps,
+      velocity_jumps: jumps, ...(rests.has(g[0]) ? { rested_ms: r1(rests.get(g[0])!) } : {}),
     });
   }
 

@@ -8,6 +8,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, loadRun, type Options } from "./analyze.ts";
 import { loadActions, loadSaid, loadStalls, notice, placeSaid, sym, type Seen } from "./notice.ts";
+import { doingThen, inclusive, loadSamples, type Samples } from "./stacks.ts";
 import { elements, type AXWindow } from "./still.ts";
 import { loadUnder } from "./under.ts";
 
@@ -24,6 +25,8 @@ export type Entry = {
   tags?: string;
 };
 export type Index = { dir: string; built: number; key: string; span: number; hz: number; seen: Seen | null; entries: Entry[]; notes: string[];
+  /** What the main thread was seen doing, when somebody sampled it (stacks.ts). */
+  samples: Samples[];
   /** Per moving layer: [t, travel] per change, for "what moved then". */
   layerMoves: Map<string, number[][]> };
 
@@ -54,7 +57,7 @@ const cache = new Map<string, Index>();
 /** The index of one run folder; rebuilt when its files changed (a running session is re-read every time it is asked). */
 export function runIndex(dir: string, o: Options & { live?: boolean } = {}): Index {
   let key = "";
-  try { key = ["frames.csv", "stalls.json", "extra.json", "ax_tree_end.json", "events.jsonl", "probe.ndjson"].map((f) => { try { return statSync(join(dir, f)).mtimeMs; } catch { return 0; } }).join(","); } catch { /* */ }
+  try { key = ["frames.csv", "stalls.json", "extra.json", "ax_tree_end.json", "events.jsonl", "probe.ndjson", "profile.json"].map((f) => { try { return statSync(join(dir, f)).mtimeMs; } catch { return 0; } }).join(","); } catch { /* */ }
   const c = cache.get(dir);
   if (c && c.key === key && !o.live) return c;
   const ix = build(dir, o);
@@ -67,7 +70,7 @@ export function runIndex(dir: string, o: Options & { live?: boolean } = {}): Ind
 function build(dir: string, o: Options & { live?: boolean }): Index {
   const csv = join(dir, "frames.csv");
   const E: Entry[] = [], notes: string[] = [];
-  const ix: Index = { dir, built: Date.now(), key: "", span: 0, hz: 0, seen: null, entries: E, notes, layerMoves: new Map() };
+  const ix: Index = { dir, built: Date.now(), key: "", span: 0, hz: 0, seen: null, entries: E, notes, samples: [], layerMoves: new Map() };
   const add = (sec: string, e: Omit<Entry, "id" | "sec">) => { const n = E.filter((x) => x.sec === sec).length + 1; const x = { id: `${sec}${n}`, sec, ...e }; E.push(x); return x; };
   let t0Mach = 0, t0Wall = 0;
   let segs: { start_s: number; end_s: number }[] = [];
@@ -110,7 +113,7 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
 
   // The main thread, held: each stall, and the functions it was in.
   const st = loadStalls(dir);
-  if (!st) notes.push(existsSync(join(dir, "probe.ndjson")) ? "the probe found no main-thread stall" : "no probe was inside the app: stalls and the functions that blocked are not measured (a Debug build gets one by itself)");
+  if (!st) notes.push(existsSync(join(dir, "probe.ndjson")) ? "the probe found no main-thread stall" : `no probe was inside the app: stalls ${existsSync(join(dir, "profile.json")) ? "are not timed (Instruments sampled the main thread: F, and view:\"stacks\")" : "and the functions that blocked are not measured (a Debug build gets one by itself; profile:true samples the main thread every millisecond)"}`);
   const fn = new Map<string, { ms: number; n: number; stalls: string[]; lib: boolean }>();
   for (const x of st?.stalls ?? []) {
     const t = rec(x.t);
@@ -137,24 +140,20 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
     }
   }
   // Instruments, when the session recorded with profile: every main-thread sample, not only the stalls.
-  const prof = json(join(dir, "profile.json"));
-  const profTotal = prof?.samples?.length ?? 0;
-  const profBy = new Map<string, number>();
-  if (profTotal) for (const [, stack] of prof.samples as [number, number[]][]) {
-    for (const name of new Set(stack.map((i) => String(prof.frames[i]?.[0] ?? "?")))) profBy.set(name, (profBy.get(name) ?? 0) + 1);
-  }
+  ix.samples = loadSamples(dir, t0Mach, t0Wall);
+  const prof = ix.samples.find((x) => !x.onlyStalls), profMs = prof ? prof.at.reduce((s, x) => s + x.ms, 0) : 0;
   for (const [k, v] of [...fn].sort((p, q) => q[1].ms - p[1].ms)) {
     const name = k.slice(1);
     add("F", { kind: v.lib ? "leaf" : "app", title: `${sym(name, 90)} — ~${ms(v.ms)} of main-thread blocking in ${v.stalls.length} stall${v.stalls.length === 1 ? "" : "s"}${v.lib ? " (where the thread was)" : " (the app's own code)"}`,
-      body: [`${v.n ? `samples: ${v.n} · ` : ""}in ${v.stalls.join(", ")}`, profBy.has(name) ? `in ${Math.round((100 * profBy.get(name)!) / profTotal)}% of all Instruments samples` : ""].filter(Boolean),
+      body: [`${v.n ? `samples: ${v.n} · ` : ""}in ${v.stalls.join(", ")}`],
       rank: { cpu: v.ms, ms: v.ms, samples: v.n }, tags: `function blame culprit cpu heavy ${v.lib ? "library" : "app code"}` });
   }
-  if (profTotal) {
-    const seen = new Set([...fn.keys()].map((k) => k.slice(1)));
-    for (const [name, n] of [...profBy].sort((p, q) => q[1] - p[1]).slice(0, 40)) {
-      if (seen.has(name) || n / profTotal < 0.02) continue;
-      add("F", { kind: "profile", title: `${sym(name, 90)} — in ${Math.round((100 * n) / profTotal)}% of main-thread samples (Instruments)`, body: [`${n} of ${profTotal} samples`],
-        rank: { cpu: (n / profTotal) * ix.span * 1000, samples: n }, tags: "function cpu heavy instruments profile" });
+  // The run loop and the graph updates are under everything: they blame nobody and are left out (stacks.ts).
+  if (prof) for (const own of [true, false]) {
+    for (const x of inclusive(prof, prof.at, (y) => (own ? y.own : !y.own && !y.plumbing)).slice(0, 20)) {
+      if (x.ms / profMs < 0.02) continue;
+      add("F", { kind: own ? "app" : "profile", title: `${sym(x.name, 90)} — ${x.ms.toFixed(0)}ms with it on the main thread's stack, ${Math.round((100 * x.ms) / profMs)}% of its time (${own ? "the app's own code" : `${x.lib}`}, Instruments)`, body: [],
+        rank: { cpu: x.ms, samples: x.ms / prof.every_ms }, tags: `function cpu heavy instruments profile ${own ? "app code" : "library"}` });
     }
   }
 
@@ -178,7 +177,7 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
       const gpu = avg(b.gpu), ws = avg(b.ws);
       add("C", { kind: "stretch", t: k * B, t1: (k + 1) * B,
         title: `${at(k * B)}–${at((k + 1) * B)}: CPU ${Number.isNaN(pct) ? "?" : pct.toFixed(0)}% · ${b.mj.toFixed(1)} mJ · ${b.wk} wakeups${Number.isNaN(gpu) ? "" : ` · GPU ${gpu.toFixed(0)} mW`}${Number.isNaN(ws) ? "" : ` · window server ${ws.toFixed(0)}%`}`,
-        body: [], rank: { cpu: Number.isNaN(pct) ? 0 : pct, energy: b.mj, wake: b.wk }, tags: "cpu energy power busy heavy wakeups" });
+        body: ix.samples.length ? [] : ["what it was busy with was not sampled: profile:true on the session does"], rank: { cpu: Number.isNaN(pct) ? 0 : pct, energy: b.mj, wake: b.wk }, tags: "cpu energy power busy heavy wakeups" });
     }
   }
 
@@ -345,6 +344,9 @@ function around(ix: Index, e: Entry): string[] {
       for (const x of ix.entries.filter((x) => x.sec === "R" && over(x, 0.02)).slice(0, 2)) one(x, "fact");
       const cpu = ix.entries.filter((x) => x.sec === "C" && x.kind === "stretch" && over(x)).sort((p, q) => q.rank.cpu - p.rank.cpu)[0];
       if (cpu) one(cpu, "cost");
+      // Busy with what: a stall says it itself.
+      const doing = e.sec === "S" ? "" : doingThen(ix.samples, a, Math.max(b, a + 0.02));
+      if (doing) L.push(`  ${"doing then".padEnd(14)} ${doing}`, `                   all of it: eye_report {view:"stacks", from_s:${a.toFixed(2)}, to_s:${Math.max(b, a + 0.02).toFixed(2)}}`);
       for (const x of ix.entries.filter((x) => x.sec === "E" && x.t! >= a - 0.05 && x.t! <= b + 0.5).slice(0, 3)) one(x, "app said");
       if (e.sec === "A") for (const x of ix.entries.filter((x) => (x.sec === "N" || x.sec === "R") && x.t! >= a - 0.01 && x.t! <= (e.t1 ?? a) + 1).slice(0, 3)) one(x, "then");
       // The layers that moved in this stretch, by how far, with their place in the tree.
@@ -478,6 +480,8 @@ export function findText(ix: Index, query: string, o: { top?: number } = {}): st
     L.push(`${k} — ${secName(k)}${list.length > top ? ` (${top} of ${list.length})` : ""}${rk && (sort || key) && !["early", "late"].includes(sort) ? `, by ${rk}` : ""}:`);
     for (const { e } of list.slice(0, top)) L.push(`  ${e.id}  ${cut(e.title, 160)}`);
   }
+  const a = Math.max(0, from), b = Math.min(to, ix.span), doing = timed && b > a ? doingThen(ix.samples, a, b) : "";
+  if (doing) L.push(`the main thread then: ${doing} · all of it: eye_report {view:"stacks", from_s:${a.toFixed(2)}, to_s:${b.toFixed(2)}}`);
   L.push(`open:"<id>" for one with everything around it`);
   return L.join("\n");
 }
