@@ -68,6 +68,12 @@ LOOKED BROKEN: 1 freeze, 1 juddering motion · 71.7 fps of 120 while moving.
 · the motion: 0.92s–1.52s (600ms) · width 0pt→405pt · 71.7 fps of 120
 ```
 
+**Where the frames went.** Under the verdict of a motion that ran well below the display's rate stands what decides
+where to look, before any defect: `WHERE THE FRAMES WENT: the app sent 113 updates/s, the display showed 69 of them …:
+lost AFTER the app, in the window server` (or `IN the app`, or `on BOTH sides`; `whereLost` in `src/under.ts`). Sent =
+the app's commits; shown = display frames that carried a change of its windows (dtrace; without root, the display's
+frames); and when the recording itself caught fewer than were shown, it says so. Without readings nothing is claimed.
+
 Verdicts: `LOOKED SMOOTH` · `MOSTLY SMOOTH` (visible only if you look for it) · `ROUGH` · `BROKEN` · `NOTHING MOVED` ·
 `NO ANIMATION, only instant changes`. `✗` is clearly visible, `~` visible if you look, `·` a fact rather than a defect.
 
@@ -271,7 +277,7 @@ changes.
 ## The menu
 
 A session's last reply, a watch's report and `eye_report {}` are the same thing: the run indexed once (`src/menu.ts`)
-and shown as a headline (the verdict, the worst three things noticed with their first why) and one line per section,
+and shown as a headline (the verdict, where the frames went, the worst three things noticed with their first why, what the recording itself cost) and one line per section,
 each with its worst few. Nothing has to be read twice to be found: every thing has an id, a section letter and a number.
 
 | | section | from |
@@ -280,8 +286,8 @@ each with its worst few. Nothing has to be read twice to be found: every thing h
 | R | facts: answers with their latency, what moved each motion | the same |
 | M | motions: what drove each (spring, curve, lerp — on its line), fps, hitches, worst gap, extent, abrupt speed changes | `analyze.ts`, `physics.ts` |
 | S | main-thread stalls: how long, the app's own code, the leaf, the stack | `stalls.json` (the probe's watchdog) |
-| F | functions blamed, ranked by the main-thread time of the stalls they were in (and, with `profile`, by the time they were on the stack: the app's own first, the run loop and graph updates left out) | `stalls.json`, `profile.json` |
-| C | CPU and energy: the whole run, then quarter seconds (CPU %, mJ, wakeups; GPU mW and the window server's share as root) | `vitals.jsonl`, `cost.jsonl` |
+| F | functions blamed: the app's own first (the deepest one on the stack, never `$main()`, which every stack begins in), then what the frameworks did with none of the app's code running, then where the thread stood; each by the main-thread time of the stalls they were in (and, with `profile`, by the time they were on the stack: the app's own first, the run loop and graph updates left out) | `stalls.json`, `profile.json` |
+| C | CPU and energy: the whole run, the recording's own cost, then quarter seconds (CPU %, mJ, wakeups; GPU mW and the window server's share as root) | `vitals.jsonl`, `cost.jsonl` |
 | A | what the hand did | `actions.jsonl` |
 | E | what the app told accessibility, each line timed against the press and the motion it fell in | `events.jsonl` |
 | U | the elements on screen as the session ended, with what they sit in and what the hand did over them | `ax_tree_end.json` (else `ax_tree_start.json`), `trail.jsonl` |
@@ -316,15 +322,25 @@ the frameworks, for what (the run loop, commits and graph updates around everyth
 ```
 
 Two sources. With `profile:true` Instruments samples every millisecond the thread ran, so any stretch has an answer.
-The probe samples only run-loop turns that overran a frame (every 3ms, whole stacks up to 256 frames, each with its
+The probe samples only run-loop turns that overran a frame (every 1ms, whole stacks up to 256 frames, each with its
 moment), so nothing there means no turn was long, not that the app was idle; the report says which it was. Stacks are
-kept whole: a SwiftUI layout is easily 100 frames deep, and what it was laid out for is at the outer end. Test:
+kept whole: a SwiftUI layout is easily 100 frames deep, and what it was laid out for is at the outer end. Fewer than ten
+samples give no percentages anywhere: `3 of 4`, `too few to tell shares`. Test:
 `bun test/stacks.mjs`.
 
 **Which run?** `run` takes the name a session ended on or a whole label: this session's runs first, then the newest of
 anyone's, because runs of every session on the machine lie in one folder. The report's first line names the run, its app
 and, when it is not this session's own, how long ago it was recorded. A word that merely occurs in a label is not a match: the error
 lists what comes close and what this session has recorded (`src/runs.ts`, `bun test/runs.mjs`).
+
+**What did the recording itself cost?** `THE RECORDING'S OWN COST` in the menu, in full in section C (`src/cost.ts`,
+`bun test/cost.mjs`): the probe's part of every frame on the app's main thread; the window server's load at rest while
+filming against the half second right after, with the window still in place and nobody filming it (under 10 points is
+no difference: `ps` counts in hundredths of a second and that load wanders by itself); and the CPU of the-eye's own
+processes, which is in the whole machine's CPU and power but not in the app's. Measured on a 1504×847pt window on an M4 Max,
+filmed and not in turn: 60 moving layers, 120 display updates/s either way, the window server at 43–52% of a core
+without and 45–49% with; 600 layers, 60–67/s and 70–75% without, 58–59/s and 77–81% with. What filming adds while things
+move is not read per run: the comparison at rest is.
 
 ## Accessibility (AX) context
 
@@ -401,7 +417,9 @@ timestamped on the same mach clock as `frames.csv`. A rect, `match` and `watch` 
     learned that one of *this app's* windows changed and scheduled a frame for it. Pairing each of those with the
     swap that followed gives **the app's own share of the display's frames** and how long each took to reach the
     display, which is what clears or convicts the window server for one window.
-  - **powermetrics** (`cost.jsonl`): CPU time of the app and of the window server, GPU and CPU power.
+  - **powermetrics** (`cost.jsonl`): CPU time of the app and of the window server, GPU and CPU power. It ignores a
+    closed pipe and root's processes take no signal of ours, so it runs on a terminal of its own and is hung up on
+    (`HANG_UP` in `src/under.ts`); before that each recording left one running for a quarter of an hour at a fifth of a core.
 
   The report says under a freeze **who was late** and where the time went (`the app was late: it committed nothing
   to Core Animation for 149ms; AppKit's update cycle ran 145ms and AppKit flagged it a stall: 4.8ms of it handling
@@ -424,10 +442,12 @@ timestamped on the same mach clock as `frames.csv`. A rect, `match` and `watch` 
   is not measured as its motion. `isolate:false` records the screen as it is (the default for a `rect`).
   Test against the real thing: `bun test/nootch-see.mjs` (hover, open, at rest, close on NOOTCH!-Dev, probe loaded).
 - **Main-thread watchdog (the "why").** While a probe recording runs, a run-loop observer on the app's main thread
-  marks the start and end of every turn, and a watcher thread polls that mark every 3ms. A turn longer than 1.25
-  display frames is a *stall*: while it lasts the watcher samples the main thread's stack (suspend → walk frame
-  pointers inside the stack bounds → resume, a few microseconds, nothing allocated or locked meanwhile), densely for
-  the first ~100ms and sparsely after, so a multi-second hang stays cheap. Each stall is one `H` line (start on the
+  marks the start and end of every turn, and a watcher thread polls that mark (every 3ms at rest, every 1ms in a turn).
+  A turn longer than 1.25 display frames is a *stall*. The watcher samples the main thread's stack (suspend → walk frame
+  pointers inside the stack bounds → resume, a few microseconds, nothing allocated or locked meanwhile) from 4ms into a
+  turn, and throws that away when the turn was no stall: begun at the threshold, a 14ms stall was seen once, at its end.
+  It samples densely for the first 100 samples and sparsely after, so a multi-second hang stays cheap. Measured on turns of
+  about 8ms, 90 calls deep: 0.07ms a turn (0.8%), against 0.04ms (0.6%) before. Test: `bun test/watchdog.mjs`. Each stall is one `H` line (start on the
   mach clock, duration, samples) with its frames in `F` lines (Swift and C++ names demangled in-process, image, and
   whether the image is the app's own); a hang still in progress is rewritten once a second. A healthy app pays two
   observer callbacks per run-loop turn. The session's reports and `eye_report view:"explain"` join stalls to
@@ -437,7 +457,10 @@ timestamped on the same mach clock as `frames.csv`. A rect, `match` and `watch` 
 - **Live:** `<recording>.live.json` is rewritten every 0.25s with the last 0.5s: ticks/s, walk cost, the layers that
   moved (updates, coverage = frames changed / frames in its motion, max gap, current rect/shape) and the `watch` layers.
   `eye_status` and every `eye_drive` reply show it. Expressions get `pr` (the JSON) and `L('label')`.
-- **Cost:** about 0.2ms per frame on the app's main thread for a small tree. It's reported in every reply and report.
+- **Cost:** the walk over the layers runs on the app's main thread every frame: about 0.03ms for 7 layers, 0.3ms for 200,
+  2.6ms for 1000, which is a third of a 120Hz frame. Every reply says it, a stall says how much of it was the walk
+  (`14.4ms (4.9ms of it the-eye's own probe)`), and from 5% of a frame on it stands at the top of the menu.
+  `probe:{match:[…]}` walks only the layers named.
 - **Limit:** it sees what the app hands to the system. Effects the window server renders itself (system glass,
   backdrops) can still lag on screen. The session records the screen at the same moment and aligns the probe report to it.
   Probe rows that update every frame alongside a capture that doesn't change point at the window server.

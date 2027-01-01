@@ -6,8 +6,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** One function as it stood on the stack. `own`: the app's code. `plumbing`: true of every frame ever drawn, so it says nothing. */
-type Frame = { name: string; lib: string; own: boolean; plumbing: boolean };
+/**
+ * One function as it stood on the stack. `own`: the app's code. `plumbing`: true of every frame ever drawn, so it says
+ * nothing. `generic`: a system function the compiler copied into the app (Collection.map): the app's, but not its name.
+ */
+export type Frame = { name: string; lib: string; own: boolean; plumbing: boolean; generic?: boolean };
 /** Stacks are leaf first; `ms` is the main-thread time a sample stands for. */
 export type Samples = { source: string; every_ms: number; app: string; frames: Frame[]; at: { t: number; ms: number; st: number[] }[];
   /** The probe only looks at turns that overran: the rest of its time is unknown, not idle. */
@@ -18,7 +21,7 @@ const PLUMBING = new RegExp("^($|" + [
   "0x", "closure #", "AttributeGraph\\.", "\\?", "static NSRunLoop\\.", "update #\\d", "NSHostingView\\.requestUpdate", "<deduplicated_symbol>", "start$", "main$", "static \\S+\\.\\$?main", "runApp", "__debug_main", "NSApplicationMain", "-\\[NSApplication[ (]", "__?NSApplication", "closure #1 in KitRendererCommon",
   "_*CFRunLoop", "__CFRUNLOOP", "__CFMachPort", "RunCurrentEventLoop", "ReceiveNextEvent", "_BlockUntilNextEvent", "_DPS", "_dispatch_", "NSDisplayCycle", "__NSWindowGetDisplayCycle", "__NSWindowGetDisplayCycleObserver", "stepTransactionFlush",
   "stepIdle", "CA::Transaction::", "CA::Context::commit", "UC::DriverCore", "NSPerformVisuallyAtomicChange", "\\+\\[NSAnimationContext", "_*NSViewLayout", "-\\[NSView (_layout|layoutSubtree|_updateConstraints|updateConstraints)", "-\\[NSWindow(\\(\\w+\\))? (_layout|layoutIfNeeded|_updateConstraints|updateConstraints)",
-  "__\\d+-\\[", "NSHostingView\\.(layout|_layout|beginTransaction)", "ViewGraph(RootValueUpdater)?\\.", "ViewRendererHost\\.", "ViewGraphRenderHost\\.", "GraphHost\\.", "UpdateGroup\\.", "Update\\.", "static Update\\.", "AG::", "AGGraph", "AGSubgraph", "Attribute\\.", "(static )?AGAttribute\\.", "RawRepresentable\\.rawValue", "@callee", "@escaping", "block_destroy_helper", "DisplayList\\.ViewUpdater\\.(render|update|updateInheritedView)\\(", "ViewGraphRenderDelegate\\.", "mshMIGPerform", "_Xperform", "getter of superValue", "block_copy_helper", "thunk for ", "implicit closure", "dispatch #", "protocol witness for (static )?(Rule|StatefulRule|AsyncAttribute|_AttributeBody)",
+  "__\\d+-\\[", "NSHostingView\\.(layout|_layout|beginTransaction)", "ViewGraph(RootValueUpdater)?\\.", "ViewRendererHost\\.", "ViewGraphRenderHost\\.", "GraphHost\\.", "UpdateGroup\\.", "Update\\.", "static Update\\.", "AG::", "AGGraph", "AGSubgraph", "Attribute\\.", "(static )?AGAttribute\\.", "RawRepresentable\\.rawValue", "@callee", "@escaping", "block_destroy_helper", "DisplayList\\.ViewUpdater\\.(render|update|updateInheritedView)\\(", "ViewGraphRenderDelegate\\.", "mshMIGPerform", "_Xperform", "getter of superValue", "block_copy_helper", "modeEventProcessingWaitEnter", "renderOnMainThread", "CA::Display::DisplayLink", "(Dynamic|Static)Body\\.updateValue", "thunk for ", "implicit closure", "dispatch #", "protocol witness for (static )?(Rule|StatefulRule|AsyncAttribute|_AttributeBody)",
   "swift::", "swift_", "_?swift_", "static Rule\\.", "static StatefulRule\\.", "ObservationCenter\\.", "withObservationTracking", "_objc_msgSend", "objc_msgSend", "__swift", "DYLD-STUB", "outlined ",
 ].join("|") + ")");
 const MODULE = /^((?:static )?)(?:SwiftUI|SwiftUICore|Swift|AppKit|Foundation|Combine|Observation|_Concurrency|__C)\./;
@@ -43,14 +46,15 @@ function labels(s: string): string {
  * discriminators, generics, types), so that all of them count as the one function a person wrote. The probe demangles
  * in full and Instruments briefly: both come out the same.
  */
-export function bare(f: string): string {
+export function bare(f: string, module = false): string {
   if (/^([-+]\[|<dedup|0x|_{2,}\d)/.test(f)) return f;
   let s = f.replace(/\((\w+) in _[0-9A-F]{8,}\)/g, "$1").replace(/\(extension in \w+\):/g, "").replace(/\(anonymous namespace\)::/g, "");
   for (let was = ""; was !== s;) {
     was = s;
     s = s.replace(/^.*?specialization <.*> of /, "")
       .replace(/^(specialized |merged |@objc |@nonobjc |partial apply (forwarder )?(for|of) |curry thunk of |reabstraction thunk helper (from|for|of) |protocol witness for |lazy protocol witness table accessor for )/, "")
-      .replace(/^(implicit )?closure #\d+ (.*? )?(in|of) /, "").replace(MODULE, "$1");
+      .replace(/^default argument \d+ of /, "").replace(/^(implicit )?closure #\d+ (.*? )?(in|of) /, "");
+    if (!module) s = s.replace(MODULE, "$1");
   }
   for (let was = ""; was !== s;) { was = s; s = s.replace(/(?<=[\w)\]])<[^<>]*>/g, ""); }
   s = s.replace(/ in conformance .*$/, "").replace(/ -> .*$/, "").replace(/\.getter( : .*)?$/, "").replace(/\.setter( : .*)?$/, " (set)");
@@ -68,7 +72,27 @@ export function appBinary(p: { frames: [string, string][]; samples: [number, num
   }
   return [...c].sort((x, y) => y[1] - x[1])[0]?.[0] ?? "";
 }
-const frame = (name: string, lib: string, own: boolean): Frame => { const mod = lib.replace(/\.debug\.dylib$/, ""), n = bare(name).replace(new RegExp(`^((?:static )?)${mod.replace(/\W/g, "\\$&")}\\.`), "$1"); return { name: n, lib, own: own && !PLUMBING.test(n) && !/^(main|\?)/.test(n), plumbing: PLUMBING.test(n) }; };
+export function frame(name: string, lib: string, own: boolean): Frame {
+  const mod = lib.replace(/\.debug\.dylib$/, ""), n = bare(name).replace(new RegExp(`^((?:static )?)${mod.replace(/\W/g, "\\$&")}\\.`), "$1");
+  // Two letters are what is left of a name that was cut in its middle.
+  const plumbing = PLUMBING.test(n) || n.length < 3;
+  return { name: n, lib, own: own && !plumbing && !/^(main|\?)/.test(n), plumbing, generic: own && MODULE.test(bare(name, true)) };
+}
+/**
+ * Whom one stack (leaf first) points at: the deepest function the app's own people wrote, and only when there is none
+ * a system function copied into the app. Neither: the frameworks worked alone, and `sys` is what they were at (the
+ * outermost of theirs that says something: the leaf is told apart from it).
+ */
+export function culprit(st: (Frame | undefined)[]): { own?: string; sys?: string } {
+  const own = st.find((f) => f?.own && !f.generic) ?? st.find((f) => f?.own);
+  if (own) return { own: own.name };
+  const sys = st.filter((f) => f && !f.plumbing && !/^(main|\?)/.test(f.name)).pop();
+  return sys ? { sys: `${sys.name} [${sys.lib}]` } : {};
+}
+/** Under this many samples a percentage is a guess with a number on it: 3 of 4 is said as 3 of 4. */
+export const ENOUGH = 10;
+export const shareOf = (c: number, n: number) => (n >= ENOUGH ? `${Math.round((100 * Math.min(c, n)) / n)}%` : `${c} of ${n}`);
+export const howMany = (n: number) => `${n} sample${n === 1 ? "" : "s"}${n < ENOUGH ? ", too few to tell shares" : ""}`;
 
 const cache = new Map<string, { key: string; s: Samples[] }>();
 /** Every main-thread sample of a run, one entry per source: Instruments first, it misses nothing. */
@@ -107,7 +131,9 @@ export function loadSamples(dir: string, t0Mach: number, t0Wall: number, binary?
       for (let i = 0; i < n; i++) at.push({ t: h.t - t0Mach + when(i) / 1000, ms: ((i + 1 < n ? when(i + 1) : h.ms) - (i ? when(i) : 0)), st: h.s[i] });
     }
     at.sort((a, b) => a.t - b.t);
-    if (at.length) out.push({ source: "the probe", every_ms: 3, app, frames, at, onlyStalls: true });
+    // Every 1ms; older runs every 3.
+    const gaps = at.slice(1).map((s, i) => (s.t - at[i].t) * 1000).filter((x) => x > 0.2 && x < 5);
+    if (at.length) out.push({ source: "the probe", every_ms: Math.max(1, Math.round(median(gaps)) || 3), app, frames, at, onlyStalls: true });
   } catch { /* no stalls to read */ }
   cache.set(dir, { key, s: out });
   if (cache.size > 4) cache.delete(cache.keys().next().value!);
@@ -141,10 +167,10 @@ export function inclusive(s: Samples, hits: Samples["at"], keep: (f: Frame) => b
 export function doingThen(all: Samples[], from: number, to: number): string {
   const f = samplesOf(all, from, to);
   if (!f) return "";
-  const busy = sum(f.hits), pct = (x: number) => `${Math.round((100 * x) / busy)}%`;
+  const busy = sum(f.hits), few = f.hits.length < ENOUGH, pct = (x: number) => (few ? "" : ` ${Math.round((100 * x) / busy)}%`);
   const some = (v: ReturnType<typeof inclusive>) => distinct(v).filter((x) => x.ms >= 0.05 * busy);
   const own = some(inclusive(f.s, f.hits, (x) => x.own)).slice(0, 3), sys = some(inclusive(f.s, f.hits, (x) => !x.own && !x.plumbing)).slice(0, own.length ? 2 : 4);
-  return `busy ${busy.toFixed(0)}ms of ${((to - from) * 1000).toFixed(0)}ms${f.s.onlyStalls ? " (overrunning turns alone)" : ""}: ${[...own, ...sys].map((x) => `${cut(x.name, 60)} ${pct(x.ms)}`).join(" · ") || "nothing but the frameworks' own plumbing"}`;
+  return `busy ${busy.toFixed(0)}ms of ${((to - from) * 1000).toFixed(0)}ms${f.s.onlyStalls ? " (overrunning turns alone)" : ""}${few ? ` (${howMany(f.hits.length)})` : ""}: ${[...own, ...sys].map((x) => `${cut(x.name, 60)}${pct(x.ms)}`).join(" · ") || "nothing but the frameworks' own plumbing"}`;
 }
 /** A caller and what it calls show the same share: one of a run of equals says it (the innermost: it is the most exact). */
 function distinct(v: { name: string; lib: string; own: boolean; ms: number }[]) {
@@ -175,7 +201,7 @@ function tree(s: Samples, hits: Samples["at"]): Node {
   return root;
 }
 /** A node a line; a chain of calls that never forks is one line, its ends and the app's own functions named. */
-function treeLines(root: Node, total: number, floor: number, max: number): string[] {
+function treeLines(root: Node, total: number, floor: number, max: number, few: boolean): string[] {
   const L: string[] = [];
   let left = 0;
   const walk = (n: Node, depth: number) => {
@@ -188,7 +214,7 @@ function treeLines(root: Node, total: number, floor: number, max: number): strin
       }
       const own = chain.filter((x) => x.f.own), ends = new Set([chain[0], ...own.slice(0, 3), ...(chain.length > 2 ? [chain[chain.length >> 1]] : []), chain[chain.length - 1]]);
       const shown = chain.filter((x) => ends.has(x)), text = shown.map((x, i) => `${i && chain.indexOf(x) - chain.indexOf(shown[i - 1]) > 1 ? "… › " : ""}${x.f.own ? "● " : ""}${cut(x.f.name, 80)}`).join(" › ");
-      if (L.length < max) L.push(`${"  ".repeat(depth)}${first.ms.toFixed(0).padStart(4)}ms ${`${Math.round((100 * first.ms) / total)}%`.padStart(4)}  ${text}`); else left++;
+      if (L.length < max) L.push(`${"  ".repeat(depth)}${first.ms.toFixed(0).padStart(4)}ms ${(few ? "" : `${Math.round((100 * first.ms) / total)}%`).padStart(4)}  ${text}`); else left++;
       walk(chain[chain.length - 1], depth + 1);
     }
   };
@@ -213,12 +239,13 @@ export function stacksText(all: Samples[], span: number, o: StackOptions = {}): 
   const has = (h: Samples["at"][0]) => h.st.some((i) => { const n = f.s.frames[i]; return n && words.some((w) => n.name.toLowerCase().includes(w)); });
   const busyAll = sum(f.hits), hits = words.length ? f.hits.filter(has) : f.hits;
   const L = [head];
-  L.push(`busy ${busyAll.toFixed(0)}ms (${Math.round((100 * busyAll) / len)}%) · ${f.s.source}, ${f.hits.length} samples${f.s.onlyStalls ? ", only of the turns that overran a frame: the rest of the time is not known to be idle" : `, one per ${f.s.every_ms}ms it ran`}`);
+  L.push(`busy ${busyAll.toFixed(0)}ms (${Math.round((100 * busyAll) / len)}%) · ${f.s.source}, ${f.hits.length} sample${f.hits.length === 1 ? "" : "s"}${f.s.onlyStalls ? ", only of the turns that overran a frame: the rest of the time is not known to be idle" : `, one per ${f.s.every_ms}ms it ran`}`);
   if (words.length) {
     if (!hits.length) return [...L, `nothing on the stack was called ${words.map((w) => `"${w}"`).join(" or ")} in this stretch`].join("\n");
     L.push(`with ${words.map((w) => `"${w}"`).join(" or ")} on the stack: ${sum(hits).toFixed(0)}ms, ${Math.round((100 * sum(hits)) / busyAll)}% of that. Everything below is of these alone`);
   }
-  const busy = sum(hits), pct = (x: number) => `${Math.round((100 * x) / busy)}%`;
+  const busy = sum(hits), few = hits.length < ENOUGH, pct = (x: number) => (few ? "" : `${Math.round((100 * x) / busy)}%`);
+  if (few) L.push(`only ${howMany(hits.length)}: what was seen is below, how much of the time it took is not known`);
   // When: enough bins to see the bursts, few enough to read.
   const bin = o.bin_ms ?? ([5, 10, 20, 25, 50, 100, 250, 500, 1000].find((b) => len / b <= 40) ?? 1000), cells = new Array(Math.max(1, Math.ceil(len / bin - 1e-6))).fill(0);
   for (const h of hits) cells[Math.min(cells.length - 1, Math.floor(((h.t - from) * 1000) / bin + 1e-6))] += h.ms;
@@ -231,15 +258,15 @@ export function stacksText(all: Samples[], span: number, o: StackOptions = {}): 
   if (own.length > n) L.push(`  … ${own.length - n} more (top)`);
   const sys = distinct(inclusive(f.s, hits, (x) => !x.own && !x.plumbing)).filter((x) => x.ms >= floor);
   if (sys.length) L.push(`the frameworks, for what (the run loop, commits and graph updates around everything left out):`, ...sys.slice(0, n).map(row));
-  const paths = treeLines(tree(f.s, hits), busy, Math.max(0.05 * busy, Math.min(2 * f.s.every_ms, busy / 2)), 24);
+  const paths = treeLines(tree(f.s, hits), busy, Math.max(0.05 * busy, Math.min(2 * f.s.every_ms, busy / 2)), 24, few);
   if (paths.length) L.push(`the paths, outermost first (● = ${f.s.app}'s own; a branch under 5% is left out):`, ...paths.map((x) => `  ${x}`));
   const leaf = new Map<string, number>();
   for (const h of hits) { const x = f.s.frames[h.st[0]]; if (x) { const k = `${cut(x.name, 90)} [${x.lib}]`; leaf.set(k, (leaf.get(k) ?? 0) + h.ms); } }
-  L.push(`innermost: ${[...leaf].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${pct(v)}`).join(" · ")}`);
+  L.push(`innermost: ${[...leaf].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${pct(v)}`.trim()).join(" · ")}`);
   if (o.kinds) {
     const k = new Map<string, number>();
     for (const h of hits) for (const c of o.kinds(h.st.map((i) => f.s.frames[i]?.name ?? "?"))) k.set(c, (k.get(c) ?? 0) + h.ms);
-    if (k.size) L.push(`kinds of work (they nest): ${[...k].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([x, v]) => `${x} ${pct(v)}`).join(" · ")}`);
+    if (k.size) L.push(`kinds of work (they nest): ${[...k].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([x, v]) => `${x} ${pct(v)}`.trim()).join(" · ")}`);
   }
   L.push(`match:["<word>"] keeps the samples with that word on the stack`);
   return L.join("\n");

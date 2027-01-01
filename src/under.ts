@@ -38,6 +38,14 @@ function ticksPerSecond(): number {
   return ticks;
 }
 
+/**
+ * powermetrics outlives a closed stdout (it ran on to its last sample, a quarter of an hour at a fifth of a core per
+ * recording, under the recordings after it) and root's processes take no signal of ours. The kernel's they do: it runs
+ * on a terminal of its own, which `script` holds, and is hung up on with it. `script` in turn lasts as long as this
+ * shell's stdin, so it ends with us however we end.
+ */
+const HANG_UP = 'script -q /dev/null "$@" </dev/null & s=$!; cat >/dev/null; kill $s 2>/dev/null; wait $s';
+
 /** `held` run as root and end when their pipe closes; `own` are ours and end on a signal. */
 export type Under = { held: ChildProcess[]; own: ChildProcess[]; heard: { at: number } };
 
@@ -139,8 +147,9 @@ export function startUnder(dir: string, pid: number, seconds: number, o: { root?
     }
     if (asRoot && rootAllows(POWERMETRICS)) {
       const out = join(dir, "cost.jsonl");
-      const c = quiet(spawn("/usr/bin/sudo", ["-n", POWERMETRICS, "--samplers", "tasks,gpu_power,cpu_power", "--show-process-gpu", "-i", "100", "-n", String(limit * 10), "-b", "1"],
-        { stdio: ["ignore", "pipe", "ignore"] }));
+      const c = quiet(spawn("/bin/sh", ["-c", HANG_UP, "sh", "/usr/bin/sudo", "-n", POWERMETRICS, "--samplers", "tasks,gpu_power,cpu_power", "--show-process-gpu", "-i", "100", "-n", String(limit * 10), "-b", "1"],
+        { stdio: ["pipe", "pipe", "ignore"] }));
+      c.stdin!.on("error", () => {});
       // powermetrics stamps its samples to the second; the moment a sample's header arrives is good to a few ms.
       let buf = "", cur: any = null;
       const task = /\s(\d+)\s+([\d.]+)\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+([\d.]+)\s*$/;
@@ -169,8 +178,8 @@ export function startUnder(dir: string, pid: number, seconds: number, o: { root?
 
 /**
  * Ends every reader. The root ones cannot be signalled from here; each is held by a pipe instead: dtrace lives as
- * long as the `cat` it was started with (`-c`), which lives as long as its stdin, and powermetrics dies writing to
- * a closed stdout. The same pipes end them if this process dies; the others carry their own time limit.
+ * long as the `cat` it was started with (`-c`), which lives as long as its stdin, and powermetrics as long as the
+ * terminal it runs on (HANG_UP). The same pipes end them if this process dies; the others carry their own time limit.
  */
 export function endUnder(u: Under | null | undefined) {
   for (const c of u?.held ?? []) { c.stdin?.end(); c.stdout?.destroy(); }
@@ -352,6 +361,32 @@ export function whoWasLate(u: Readings, from: number, to: number, periodMs: numb
     return `${kept} and the window server put each change of its windows on the display (${frames} frames, never more than ${ms(worst)} after it learned of one; dtrace): the frames were on time, what they drew here did not change`;
   }
   return `${kept} and the display kept getting frames (${by}): its commits did not change this region, or the window server did not show them`;
+}
+
+/**
+ * Where a motion's missing frames went, the first thing to know about a low frame rate: it decides whether to look at
+ * the app's code at all. What the app sent (commits), what of it the display showed (frames that carried a change of its
+ * windows), what the recording caught. Nothing when the readings do not cover the motion or no frames are missing.
+ */
+export function whereLost(u: Readings, s: { start_s: number; end_s: number; fps: number }, periodMs: number): { short: string; text: string } | undefined {
+  const dur = s.end_s - s.start_s, hz = 1000 / periodMs, pad = periodMs / 1000;
+  if (dur < 0.2 || !u.swaps.length || u.swaps[0] > s.start_s + 0.1 || u.swaps[u.swaps.length - 1] < s.end_s - 0.1 || s.fps >= 0.9 * hz) return undefined;
+  const inside = (t: number) => t >= s.start_s && t <= s.end_s + pad;
+  const all = u.swaps.filter(inside).length / dur, sent = u.commits.filter((c) => inside(c.t)).length / dur;
+  const f = (x: number) => x.toFixed(0);
+  if (sent < 10) return all < 0.9 * hz ? { short: `the window server showed ${f(all)} frames/s`,
+    text: `the app handed the animation over and sent nothing more; the display got ${f(all)} frames/s of ${f(hz)}: the window server runs this one, the app's code does not` } : undefined;
+  const changes = u.changes?.filter((t) => t >= s.start_s - pad && t <= s.end_s);
+  const shown = changes ? carried(changes, u.swaps).frames / dur : Math.min(all, sent);
+  const what = changes ? `the display showed ${f(shown)} of them (${f(all)} frames/s with everyone's)` : `the display got ${f(all)} frames/s`;
+  const short = `the app sent ${f(sent)} updates/s, ${changes ? `${f(shown)} were shown` : `the display got ${f(all)}`}`;
+  // What the recording missed was on the display all the same.
+  const missed = shown - s.fps >= 0.1 * hz ? `. The recording caught ${f(s.fps)}: what a person saw is nearer ${f(shown)}` : "";
+  const before = hz - Math.min(hz, sent), after = Math.min(hz, sent) - shown;
+  if (Math.max(before, after) < 0.1 * hz) return missed ? { short, text: `the app sent ${f(sent)} updates/s and ${what}${missed}` } : undefined;
+  if (after >= 2 * before) return { short: `${short}: lost in the window server`, text: `the app sent ${f(sent)} updates/s, ${what}: lost AFTER the app, in the window server, so not in the code that animates. What it has to draw is what costs there (size, blur, shadows, see-through layers)${missed}` };
+  if (before >= 2 * after) return { short: `the app sent only ${f(sent)} updates/s`, text: `the app itself sent only ${f(sent)} updates/s of ${f(hz)}, and ${what}: lost IN the app, before the window server${missed}` };
+  return { short: `${short}: lost on both sides`, text: `the app sent ${f(sent)} updates/s of ${f(hz)}, ${what}: lost on BOTH sides, in the app and in the window server after it${missed}` };
 }
 
 /** The readings told against the motions: commits and frames while moving, where the app's time went, and what moving cost. */

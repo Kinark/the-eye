@@ -55,6 +55,19 @@ check("freeze, main thread free", run("offmain", frozen, { "stalls.json": JSON.s
 
 check("steady 60 on 120", run("half", ease(40).map((f) => ({ ...f, dt: 2 }))), "minor", "steady 60 fps", "!FROZE", "!JUDDER");
 
+// The same 60 fps three times: the system's readings say who lost the other half. (t0_wall is 5000; the motion starts at 0.25s.)
+const half = ease(60).map((f, i) => ({ ...f, dt: i % 2 ? 1 : 3 })), every = (n, from, to, line) => Array.from({ length: Math.floor((to - from) * n) }, (_, i) => line(Math.round((5000 + from + i / n) * 1e9)));
+const readings = (sent, shown) => ["X c1", ...every(sent, 0, 2, (t) => `C ${t} 2000000`), ...every(shown, 0, 2, (t) => `W ${t + 1e6} c1`), ...every(shown, 0, 2, (t) => `S ${t + 3e6} d1`), ...every(120, 0, 2, (t) => `S ${t} d2x`).slice(0, 5)].join("\n");
+check("half the frames, lost after the app", run("after", half, { "under.txt": readings(120, 60) }), "minor", "WHERE THE FRAMES WENT: the app sent 12", "lost AFTER the app, in the window server", "!choppy", "!lost IN");
+check("half the frames, never sent", run("inside", half, { "under.txt": readings(60, 60) }), "minor", "lost IN the app, before the window server", "!lost AFTER");
+check("half the frames, nobody read the system", run("unread", half), "minor", "!WHERE THE FRAMES WENT", "!lost ");
+
+// One sample is not 100%, and what the probe itself did is not the app's.
+const jank = (over) => ({ "stalls.json": JSON.stringify({ name: "Demo", pid: 1, from: 990, to: 1100, threshold_ms: 10.4, stacks: true, stalls: [{ t: 1000.42, ms: 60, n: 1, app: [], leaf: [["mach_msg2_trap [libsystem_kernel.dylib]", 1]], stack: [], ...over }] }) });
+check("a stall seen once", run("once", frozen, jank({ app: [["Model.reload()", 1]] })), "rough", "1 sample, too few to tell shares", "app: Model.reload() 1 of 1", "!100%");
+check("a stall with none of the app's code", run("alone", frozen, jank({ n: 40, eye_ms: 5, sys: [["-[NSToolbarView layout] [AppKit]", 31]] })), "rough", "(5.0ms of it the-eye's own probe)", "no function of the app's own running: -[NSToolbarView layout] [AppKit] 78%");
+check("an older run that blamed $main()", run("main", frozen, jank({ n: 40, app: [["static Demo.DemoApp.$main()", 40]] })), "rough", "!$main");
+
 const judder = ease(60).map((f, i) => ({ ...f, dt: i % 3 === 0 ? 2 : 1 }));
 check("judder", run("judder", judder), "rough", "JUDDER", "!FROZE");
 

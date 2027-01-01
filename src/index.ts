@@ -18,6 +18,7 @@ import { formatSeen, notice, type Seen } from "./notice.ts";
 import { findRun, headline, safeLabel, writeAbout, type Found } from "./runs.ts";
 import { scrub, scrubText } from "./scrub.ts";
 import { loadSamples, stacksText } from "./stacks.ts";
+import { cpuNow, keepSelf } from "./cost.ts";
 import { endUnder, startUnder, stopUnder, type Under } from "./under.ts";
 import { readShapes, shapesText, still, type Img } from "./still.ts";
 import { PASSIVE_STEPS, WING_WORDS, acts, parseWing, reaches, stretches, wingMs, type Stretch } from "./wing.ts";
@@ -120,7 +121,10 @@ type Capture = {
   fingers?: ChildProcess;
   /** Signposts and vitals of the recorded app, plus dtrace + powermetrics when sudo needs no password (under.ts). */
   under?: Under | null;
+  /** The end of the stretch in which the-eye's own processes are billed is taken (cost.ts), while they still run. */
+  billed?: Promise<void>;
 };
+const bill = (c: Capture) => (c.billed ??= cpuNow().then((to) => { if (to) keepSelf(c.dir, { to }); }));
 const captures = new Map<string, Capture>();
 /**
  * `ready` resolves true once input is actually blocked (after the countdown and the settle wait), false if the
@@ -349,6 +353,7 @@ async function endChild<T>(child: ChildProcess, done: Promise<T>, sig: NodeJS.Si
 
 async function stopCapture(c: Capture) {
   c.stopping = true;
+  await bill(c);
   c.events?.kill("SIGTERM"); c.fingers?.kill("SIGTERM");
   const underDone = stopUnder(c.under);
   const { out, killed } = await endChild(c.child, c.done, "SIGTERM", 6000);
@@ -828,6 +833,9 @@ function startJob(p: RecordParams): Job {
     if (!job.stopped) startFingers(c, capOpts.seconds + 5);
     const underPid = p.under_pid ?? p.events_pid;
     if (underPid && !job.stopped) c.under = startUnder(c.dir, underPid, capOpts.seconds + 5, { root: p.root !== false, helper: BIN });
+    void cpuNow().then((from) => { if (from && !c.billed) keepSelf(c.dir, { from }); });
+    // A run of a set length ends by itself, and takes what it was billed with it.
+    if (p.seconds && !hasCmd) setTimeout(() => void bill(c), Math.max(300, c.started + p.seconds * 1000 - Date.now() - 250));
     if (retried.length) job.startNote = (`capture retried ${retried.length}× (ScreenCaptureKit refused to start: ${retried[0]})`);
     const treeMode = p.tree ?? (ax ? "basic" : "none");
     if (treeMode !== "none" && !job.stopped) {
@@ -913,7 +921,7 @@ function activeJob(id?: string): Job | undefined {
 // What an agent gets on connect is the outline (skills/the-eye/SKILL.md); the chapters come when asked for (guide.ts).
 const INSTRUCTIONS = overview();
 
-const server = new McpServer({ name: "the-eye", version: "0.4.0" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "the-eye", version: "0.5.0" }, { instructions: INSTRUCTIONS });
 
 server.registerTool("eye_status", {
   title: "Displays, the open session right now, who is driving",
@@ -1753,8 +1761,17 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
   d.job.cmd?.kill("SIGTERM");
   d.job.stopNow();
   await Promise.race([cap.done, sleep(6500)]);
+  // The window server's load goes on being read for half a second with the window where it was and nobody filming it:
+  // the difference is what filming cost.
+  const unfilmed = d.target ? cpuNow() : undefined;
   // The elements on screen as it ended, for the menu's search (the window is still where the session put it).
   if (d.target) await axTree({ rect: d.job.rect, display: d.job.display, process: String(d.target.pid), mode: "basic", out: join(cap.dir, "ax_tree_end.json") }).catch(() => {});
+  const u0 = await unfilmed;
+  if (u0) {
+    await sleep(500 - (Date.now() - u0.t * 1000));
+    const u1 = await cpuNow();
+    if (u1) keepSelf(cap.dir, { after: [u0, u1] });
+  }
   const back = d.raised ? await restoreWindow(d.raised) : "";
   const freed = d.lock ? await stopLock(d.lock) : "";
   const final = await d.job.finished;

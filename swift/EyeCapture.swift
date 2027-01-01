@@ -842,7 +842,9 @@ enum AXI {
                             "nodes": st.nodes, "truncated": st.truncated, "tree": t ?? NSNull()])
             if total >= maxNodes { break }
         }
-        if windows.isEmpty { text.append("(no app windows with an accessibility tree intersect [\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))×\(Int(rect.height))])") }
+        // The union of no displays is the null rect, whose origin is infinite and no Int.
+        if windows.isEmpty, rect.isNull { text.append("(no display is awake, so no window is on screen: nothing can be read until the screen is on)") }
+        else if windows.isEmpty { text.append("(no app windows with an accessibility tree intersect [\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))×\(Int(rect.height))])") }
         return ["text": text.joined(separator: "\n"), "windows": windows, "nodes": total]
     }
 }

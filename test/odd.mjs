@@ -40,6 +40,9 @@ try {
       ok("  actions are said by name, one line, the first few of many", l.includes("Trade Places With Tile 1,") && /… \d+ more/.test(l) && !/Target:|Selector:/.test(t.text), `${l.trim().slice(0, 90)}… (${l.length} characters)`);
     }
   }
+  const bare = await send({ op: "tree", process: String(process.pid), mode: "basic", out: join(dir, "none.json") });
+  // With the display asleep the rect is that of no display at all, which used to kill the helper.
+  ok("an app without a window, and no rect given: said, not crashed", bare.ok && /no app windows|no display is awake/.test(bare.text), bare.ok ? bare.text : bare.error);
   const again = await send({ op: "pos" });
   ok("the helper is still there", again.ok, again.error);
 } finally { app.kill("SIGKILL"); actor.kill("SIGTERM"); }

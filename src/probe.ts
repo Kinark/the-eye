@@ -6,8 +6,10 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { sym, whyGap, type Stall, type Stalls } from "./notice.ts";
+import { loadWalks, walked } from "./cost.ts";
+import { blamed, sym, whyGap, type Stall, type Stalls } from "./notice.ts";
 import { CURVES, bezierValue, fitMotion, formatFit, type MotionFit, type Sample } from "./physics.ts";
+import { culprit, frame, type Frame } from "./stacks.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -198,31 +200,33 @@ export function readStalls(file: string, name = "the app", pid = 0): Stalls | nu
     else if (r.k === "E") lastT = Math.max(lastT, r.t ?? 0);
   }
   if (!head || head.stall_ms === undefined) return null; // recorded by a probe without the watchdog
-  const short = (s: string) => s.replace(/\(.*?\)/g, "()").replace(/closure #\d+ in /g, "λ ").replace(/ -> .*$/, "").slice(0, 120);
+  const walks = loadWalks(file)?.at ?? [], known = new Map<number, Frame>();
+  const read = (i: number) => { let f = known.get(i); if (!f) { const r = frames.get(i); known.set(i, (f = r ? frame(r.s, r.b, !!r.a) : { name: "?", lib: "?", own: false, plumbing: true })); } return f; };
   const stalls: Stall[] = [...raw.values()].sort((x, y) => x.t - y.t).map((h) => {
     if (h.lines) return { t: h.t, ms: h.ms, n: 0, app: h.app ?? [], leaf: h.leaf ?? [], stack: [], lines: h.lines }; // the page probe: scripts, not stacks
-    const app = new Map<string, number>(), leaf = new Map<string, number>(), whole = new Map<string, number>();
+    const app = new Map<string, number>(), sys = new Map<string, number>(), leaf = new Map<string, number>(), whole = new Map<string, number>();
     for (const st of h.s as number[][]) {
-      const f = st.map((i) => frames.get(i) ?? { s: "?", b: "?", a: 0 });
-      // Deepest frame in the app's own image = "our code that was running"; the leaf = what it was actually doing.
-      const own = f.find((x) => x.a && !/^(main|\?|0x|__debug_main_executable)/.test(x.s)); // Xcode's debug-dylib stub is `main` by another name
-      if (own) app.set(short(own.s), (app.get(short(own.s)) ?? 0) + 1);
-      if (f[0]) { const k = `${short(f[0].s)} [${f[0].b}]`; leaf.set(k, (leaf.get(k) ?? 0) + 1); }
+      const f = st.map(read), who = culprit(f);
+      // The deepest function the app's people wrote = "our code that was running"; the leaf = what it was actually doing.
+      if (who.own) app.set(who.own, (app.get(who.own) ?? 0) + 1);
+      else if (who.sys) sys.set(who.sys, (sys.get(who.sys) ?? 0) + 1);
+      if (f[0]) { const k = `${f[0].name} [${f[0].lib}]`; leaf.set(k, (leaf.get(k) ?? 0) + 1); }
       const k = st.join(",");
       whole.set(k, (whole.get(k) ?? 0) + 1);
     }
     const top = (m: Map<string, number>) => [...m].sort((x, y) => y[1] - x[1]).slice(0, 4);
     const common = top(whole)[0]?.[0].split(",").map(Number) ?? [];
-    return { t: h.t, ms: h.ms, n: h.n, ongoing: h.ongoing, app: top(app), leaf: top(leaf),
-      stack: trimStack(common, frames).map((i) => { const x = frames.get(i); return x ? `${short(x.s)}${x.a ? "" : ` [${x.b}]`}` : "?"; }) };
+    const eye = walked(walks, h.t, h.ms);
+    return { t: h.t, ms: h.ms, n: h.n, ongoing: h.ongoing, app: top(app), leaf: top(leaf), ...(sys.size ? { sys: top(sys) } : {}), ...(eye >= 0.1 ? { eye_ms: Math.round(eye * 10) / 10 } : {}),
+      stack: trimStack(common, read).map((i) => { const x = read(i); return `${x.name}${frames.get(i)?.a ? "" : ` [${x.lib}]`}`; }) };
   });
   return { name, pid: pid || head.pid, from: head.t, to: Math.max(lastT, head.t), threshold_ms: head.stall_ms, stacks: !!head.stacks, stalls };
 }
 /** Leaf → the outermost frame of the app's own code, plus the system caller that ran it; 10 frames at most. */
-function trimStack(st: number[], frames: Map<number, { a: number; s: string }>): number[] {
+function trimStack(st: number[], read: (i: number) => Frame): number[] {
   let last = -1;
-  st.forEach((i, k) => { const f = frames.get(i); if (f?.a && !/^(main|start|\?|0x|__debug_main_executable)/.test(f.s)) last = k; }); // `main` is everyone's root, not a clue
-  if (last < 0) return st.slice(0, 6);
+  st.forEach((i, k) => { if (read(i).own) last = k; }); // `main` is everyone's root, not a clue
+  if (last < 0) return st.filter((i, k) => k < 2 || !read(i).plumbing).slice(0, 8);
   // Leaf side first: what it was executing, then the app's frames out to the one the system called into.
   return last + 2 <= 10 ? st.slice(0, last + 2) : [...st.slice(0, 3), ...st.slice(last - 5, last + 2)];
 }
@@ -240,7 +244,7 @@ function stallSection(st: Stalls | null, t0: number, top: number, web = false, b
   if (!st) return [];
   if (!st.stalls.length) return [web ? `main thread: no animation frame over ${st.threshold_ms}ms — the page's main thread never held a frame back` : `main thread: no run-loop turn over ${st.threshold_ms}ms — the app's main thread never held a frame back`];
   const worst = [...st.stalls].sort((x, y) => y.ms - x.ms).slice(0, top);
-  if (brief) return [`main-thread stalls over ${st.threshold_ms}ms: ${st.stalls.length}, ${st.stalls.reduce((s, x) => s + x.ms, 0).toFixed(0)}ms in all · worst: ${worst.map((s) => { const f = s.app?.[0]?.[0] ?? s.leaf?.[0]?.[0]; return `${s.ms >= 100 ? s.ms.toFixed(0) : s.ms.toFixed(1)}ms at ${(s.t - t0).toFixed(2)}s${f ? ` in ${sym(f, 44)}` : ""}`; }).join(" · ")}${st.stalls.length > top ? ` · … ${st.stalls.length - top} more` : ""}`];
+  if (brief) return [`main-thread stalls over ${st.threshold_ms}ms: ${st.stalls.length}, ${st.stalls.reduce((s, x) => s + x.ms, 0).toFixed(0)}ms in all · worst: ${worst.map((s) => { const f = blamed(s)?.name ?? s.leaf?.[0]?.[0]; return `${s.ms >= 100 ? s.ms.toFixed(0) : s.ms.toFixed(1)}ms at ${(s.t - t0).toFixed(2)}s${f ? ` in ${sym(f, 44)}` : ""}`; }).join(" · ")}${st.stalls.length > top ? ` · … ${st.stalls.length - top} more` : ""}`];
   return [
     `main-thread stalls (${web ? "long animation frames" : "run-loop turns"} over ${st.threshold_ms}ms): ${st.stalls.length}, ${st.stalls.reduce((s, x) => s + x.ms, 0).toFixed(0)}ms in total · worst first:`,
     ...worst.flatMap((s) => whyGap({ ...st, from: -Infinity, to: Infinity, stalls: [s] }, t0, s.t - t0, s.t - t0 + s.ms / 1000).map((l) => (l.startsWith(" ") ? `  ${l}` : `- ${l}`))),

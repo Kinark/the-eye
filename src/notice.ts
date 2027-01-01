@@ -15,16 +15,31 @@ export type Seen = { grade: "blind" | "still" | "smooth" | "minor" | "rough" | "
   /** What the app told accessibility meanwhile, in order, each placed against the steps and the motion. */
   said?: { from: number; lines: string[]; silent?: string };
   /** Root readings (dtrace, powermetrics) told against the motions. */
-  under?: string[] };
+  under?: string[];
+  /** Where the frames of the motion shortest of them went (under.ts `whereLost`), and the same in a few words. */
+  lost?: { text: string; short: string };
+  /** What the recording itself cost (cost.ts): a line for the top, and all of it. */
+  cost?: { head: string; lines: string[] } };
 
 /** One thing the app told accessibility while it was recorded (run clock; `n` changes between `t` and `last`). */
 export type Said = { t: number; last: number; n: number; event: string; text: string; el?: number; value?: string; head?: string };
 export type Heard = { from: number; app: string; events: Said[] };
 
 /** One main-thread stall measured inside the app by the probe's watchdog (mach seconds). */
-import { loadUnder, underLines, underTitle, whoWasLate } from "./under.ts";
+import { selfCost } from "./cost.ts";
+import { howMany, shareOf } from "./stacks.ts";
+import { loadUnder, underLines, underTitle, whereLost, whoWasLate } from "./under.ts";
 
-export type Stall = { t: number; ms: number; n: number; ongoing?: boolean; app: [string, number][]; leaf: [string, number][]; stack: string[]; lines?: string[] };
+export type Stall = { t: number; ms: number; n: number; ongoing?: boolean; app: [string, number][]; leaf: [string, number][]; stack: string[]; lines?: string[];
+  /** What the frameworks were at in the samples where none of the app's own functions was running. */
+  sys?: [string, number][];
+  /** How much of it was the probe's own walk over the layers. */
+  eye_ms?: number };
+/** Whom a stall is laid on: the app's function seen in most samples, or the frameworks' when more of them held none of the app's. */
+export function blamed(s: Stall): { name: string; own: boolean } | undefined {
+  const a = s.app?.[0], y = s.sys?.[0];
+  return a && (!y || a[1] >= y[1]) ? { name: a[0], own: true } : y ? { name: y[0], own: false } : undefined;
+}
 export type Stalls = { name: string; pid: number; from: number; to: number; threshold_ms: number; stacks: boolean; stalls: Stall[] };
 type Action = { t0: number; t1: number; op: string; note?: string; ok?: boolean };
 
@@ -96,7 +111,12 @@ export function placeSaid(e: Said, segs: { start_s: number; end_s: number }[], a
 }
 
 export function loadStalls(dir: string): Stalls | null {
-  try { return JSON.parse(readFileSync(join(dir, "stalls.json"), "utf8")); } catch { return null; }
+  try {
+    const st: Stalls = JSON.parse(readFileSync(join(dir, "stalls.json"), "utf8"));
+    // Runs of before 0.5 blamed the function every main-thread stack begins in.
+    for (const s of st.stalls) s.app = s.app.filter(([f]) => !/\.\$?main\(\)$/.test(f));
+    return st;
+  } catch { return null; }
 }
 
 const median = (v: number[]) => { if (!v.length) return 0; const s = [...v].sort((a, b) => a - b); return s[s.length >> 1]; };
@@ -112,6 +132,8 @@ export function sym(f: string, max = 64, lib = false): string {
   if (!lib) s = s.replace(/ \[[^\]]+\]$/, "");
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
+/** The part of a stall that is the-eye's own doing, when it is worth a word. */
+export const byProbe = (s: Stall) => (s.eye_ms && s.eye_ms >= 1 ? ` (${ms(s.eye_ms)} of it the-eye's own probe)` : "");
 /** Why the screen stood still between `from` and `to` (run clock), from the probe's main-thread watchdog. */
 export function whyGap(st: Stalls | null, t0Mach: number, from: number, to: number): string[] {
   if (!st || !t0Mach) return [];
@@ -122,16 +144,17 @@ export function whyGap(st: Stalls | null, t0Mach: number, from: number, to: numb
     return [`main thread was free the whole time (no turn over ${st.threshold_ms}ms): the frames were lost after the app (render server, GPU or window server), or this motion is not driven by its main thread`];
   }
   return hits.flatMap((s) => {
-    const head = `main thread was ${s.ongoing ? "STILL blocked after" : "blocked"} ${ms(s.ms)} from ${at(s.t - t0Mach)}`;
+    const head = `main thread was ${s.ongoing ? "STILL blocked after" : "blocked"} ${ms(s.ms)} from ${at(s.t - t0Mach)}${byProbe(s)}`;
     if (s.lines) return [head, ...s.lines.map((l) => `  ${l}`)]; // the page probe names the scripts directly
     if (!s.n) return [`${head} (too short to sample${st.stacks ? "" : "; stack sampling needs arm64"})`];
-    const share = (c: number) => `${Math.round((100 * c) / s.n)}%`, top = (v: [string, number][], k: number) => {
+    const top = (v: [string, number][], k: number) => {
       const by = new Map<string, number>(); // the same function under two compiler names is one
       for (const [f, c] of v) { const n = sym(f, 64, true); by.set(n, (by.get(n) ?? 0) + c); }
-      return [...by].sort((x, y) => y[1] - x[1]).slice(0, k).map(([f, c]) => `${f} ${share(c)}`).join(" · ");
+      return [...by].sort((x, y) => y[1] - x[1]).slice(0, k).map(([f, c]) => `${f} ${shareOf(c, s.n)}`).join(" · ");
     };
-    const out = [`${head} · ${s.n} sample${s.n > 1 ? "s" : ""}`];
+    const out = [`${head} · ${howMany(s.n)}`];
     if (s.app.length) out.push(`  app: ${top(s.app, 3)}`);
+    if (s.sys?.length) out.push(`  the frameworks alone, no function of the app's own running: ${top(s.sys, 2)}`);
     if (s.leaf.length) out.push(`  in: ${top(s.leaf, s.app.length ? 2 : 3)}`);
     if (s.stack.length) out.push(`  stack: ${s.stack.slice(0, 6).map((f) => sym(f, 48)).filter((f, i, v) => f !== v[i - 1]).join(" ← ")}`);
     return out;
@@ -167,6 +190,7 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
   /** How the previous motion ended: still at speed (and which way), or eased to rest. */
   let prevEnd: { atSpeed: boolean; dir: number; d: number; value: number; end: number } | null = null;
   let fits = 0;
+  let short: { frames: number; text: string; short: string } | undefined;
   const lastRowT = rows.filter(inWin).pop()?.t ?? 0;
 
   a.segments.forEach((s, si) => {
@@ -246,17 +270,23 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
     // 2. Pacing: a steady lower rate is a choice (or a throttle); an uneven one is judder.
     const p95 = [...gaps].sort((x, y) => x - y)[Math.min(gaps.length - 1, Math.round(0.95 * (gaps.length - 1)))] ?? 0;
     const late = gaps.filter((g) => g >= 1.5 * cadence).length - frozeAt.size;
+    // The app's code or what comes after it: read, not guessed, where the system's own readings cover the motion.
+    const lost = under ? whereLost(under, s, period) : undefined;
+    const slowMotion = () => { const n = (a.refresh_hz - s.fps) * (s.end_s - s.start_s); if (lost && n > (short?.frames ?? 0)) short = { frames: n, short: lost.short, text: `${a.segments.length > 1 ? `${name}: ` : ""}${lost.text}` }; return lost ? [lost.text] : undefined; };
     if (cadence >= 1.7 * period && p95 <= 1.35 * cadence && gaps.length >= 8) {
-      P.push({ t: s.start_s, sev: 1, kind: "low-rate",
-        text: `${name} ran at a steady ${Math.round(1000 / cadence)} fps on a ${a.refresh_hz}Hz display (evenly every ${(cadence / period).toFixed(1)} refreshes): something drives it at that rate — a timer, a 60Hz display link, video, or ProMotion throttling — rather than frames being dropped` });
+      P.push({ t: s.start_s, sev: 1, kind: "low-rate", why: slowMotion(),
+        text: `${name} ran at a steady ${Math.round(1000 / cadence)} fps on a ${a.refresh_hz}Hz display (evenly every ${(cadence / period).toFixed(1)} refreshes)${lost ? "" : ": something drives it at that rate — a timer, a 60Hz display link, video, or ProMotion throttling — rather than frames being dropped"}` });
     } else if (gaps.length >= 12 && late / gaps.length > 0.1) {
       const sev = late / gaps.length > 0.25 ? 2 : 1;
-      P.push({ t: s.start_s, sev, kind: "judder",
+      P.push({ t: s.start_s, sev, kind: "judder", why: slowMotion(),
         text: `${sev === 2 ? "JUDDER" : "uneven:"} ${late} of ${gaps.length} frames of ${name} arrived late (${s.fps} fps average of ${a.refresh_hz}; pacing irregular, not one freeze)` });
     } else if (s.fps < 0.75 * a.refresh_hz && frozeAt.size === 0) {
-      P.push({ t: s.start_s, sev: 1, kind: "sparse",
-        text: `sparse: ${name} showed ${s.new_frames} new images in ${s.duration_ms}ms (${s.fps} fps of ${a.refresh_hz}) — a choppy animation, or something that simply updates now and then (a counter, a caret, a progress bar)` });
+      P.push({ t: s.start_s, sev: 1, kind: "sparse", why: slowMotion(),
+        text: `sparse: ${name} showed ${s.new_frames} new images in ${s.duration_ms}ms (${s.fps} fps of ${a.refresh_hz})${lost ? "" : " — choppy, or a thing that only updates now and then (a counter, a caret)"}` });
     }
+
+    // Slow by many small hiccups is slow all the same.
+    if (s.fps < 0.75 * a.refresh_hz) slowMotion();
 
     // What moved it: the physics behind the frames (spring, timing curve, per-frame lerp), fitted without being asked.
     // A size that changed tells it best; a fade or recolour in place is read from the region's brightness instead.
@@ -421,7 +451,7 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
       const si = a.segments.findIndex((s) => from < s.end_s + 0.05 && to > s.start_s - 0.05);
       if (si < 0 || claimed.some((p) => from < p.to! + 0.004 && to > p.from! - 0.004)) continue;
       n++;
-      P.push({ t: from, from, to, sev: 1, kind: "stall", text: `stall: main thread was blocked ${ms(st.ms)} at ${at(from)}, in ${a.segments.length > 1 ? `motion ${si + 1}` : "the motion"}, no gap on screen`, why: ((w) => (w.filter((l) => !l.startsWith(" ")).length === 1 ? w.slice(1) : w))(whyGap(stalls, t0Mach, from, to)) });
+      P.push({ t: from, from, to, sev: 1, kind: "stall", text: `stall: main thread was blocked ${ms(st.ms)}${byProbe(st)} at ${at(from)}, in ${a.segments.length > 1 ? `motion ${si + 1}` : "the motion"}, no gap on screen`, why: ((w) => (w.filter((l) => !l.startsWith(" ")).length === 1 ? w.slice(1) : w))(whyGap(stalls, t0Mach, from, to)) });
     }
   }
 
@@ -484,12 +514,16 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
       ? `${heard.app || "the app"} told accessibility nothing while this happened (no value, focus, window, sheet, menu or announcement event): whatever the steps changed, assistive technology was not told` : undefined,
   } : undefined;
   const told = under ? underLines(under, a.segments, period) : [];
-  return { grade, verdict, percepts: P, said: toldOf, under: under && told.length ? [underTitle(under), ...told] : undefined };
+  // The window server's load with nothing moving: what filming adds to it is only comparable at rest.
+  const still = (under?.cost ?? []).filter((c) => c.ws_cpu !== undefined && !a.segments.some((s) => c.t - c.ms / 1000 < s.end_s + 0.05 && c.t > s.start_s - 0.05)).map((c) => c.ws_cpu! / 10);
+  const cost = o.dir && !o.still_recording ? selfCost(o.dir, { app: stalls?.name, restWs: still.length >= 5 ? still.reduce((x, y) => x + y, 0) / still.length : undefined }) : null;
+  return { grade, verdict, percepts: P, said: toldOf, under: under && told.length ? [underTitle(under), ...told] : undefined, ...(short ? { lost: { text: short.text, short: short.short } } : {}), ...(cost ? { cost } : {}) };
 }
 
 /** Verdict, then what was noticed (worst first, causes indented under each), then the plain facts. */
 export function formatSeen(s: Seen, max = 10, probed = false): string {
   const L = [s.verdict];
+  if (s.lost) L.push(`WHERE THE FRAMES WENT: ${s.lost.text}`);
   const bad = s.percepts.filter((p) => p.sev > 0), facts = s.percepts.filter((p) => p.sev === 0).sort((x, y) => x.t - y.t);
   for (const p of bad.slice(0, max)) {
     L.push(`${p.sev >= 2 ? "✗" : "~"} ${p.text}`);
@@ -511,5 +545,6 @@ export function formatSeen(s: Seen, max = 10, probed = false): string {
     if (s.said.lines.length > n) L.push(`  … ${s.said.lines.length - n} more (events.jsonl in the run folder; eye_report view:"explain" lists them all)`);
   } else if (s.said?.silent) L.push(`· ${s.said.silent}`);
   if (s.under?.length) { L.push(s.under[0]); for (const l of s.under.slice(1)) L.push(`  ${l}`); }
+  if (s.cost) L.push("what this recording itself cost:", ...s.cost.lines.map((l) => `  ${l}`));
   return L.join("\n");
 }

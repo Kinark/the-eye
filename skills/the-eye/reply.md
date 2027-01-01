@@ -45,7 +45,10 @@ measurement is missing.
 
 ## WHAT IT LOOKED LIKE
 
-It opens with a verdict: SMOOTH · MOSTLY SMOOTH · ROUGH · BROKEN · NOTHING MOVED. Then, worst first, each thing a
+It opens with a verdict: SMOOTH · MOSTLY SMOOTH · ROUGH · BROKEN · NOTHING MOVED. Then, for a motion well
+below the display's rate, WHERE THE FRAMES WENT: lost IN the app (its code did not send them), AFTER the app (it sent
+them and the window server did not show them: what it has to draw costs too much, the animating code does not) or on both
+sides. Look there first. Then, worst first, each thing a
 viewer would have noticed: freezes, judder, jumps, flashes, slow answers to input.
 
 - ✗ = clearly visible
@@ -78,7 +81,9 @@ These are measurements: whether it is the right motion is your call. For referen
 ## why:
 
 Under a freeze: its cause, from the probe inside the app. Either how long the main thread was blocked and in which
-function, or that it was free and the frames were lost after the app.
+function, or that it was free and the frames were lost after the app. The function is the deepest one of the app's own;
+"the frameworks alone" = none of the app's own was running, and what they were at. "3 of 4" instead of a percentage =
+too few samples to tell a share. "(4.9ms of it the-eye's own probe)" = that part would not be there without the probe.
 
 With the probe, FROM INSIDE THE APP also gives, per moving layer:
 
@@ -95,6 +100,12 @@ When the probe could not go in, one line says why (no Debug build, Xcode is debu
 Under a freeze: the app committed nothing / the window server was late / nothing changed. Per motion: how often the
 app committed, how many frames reached the display, what moving cost in energy. These come from signposts, and from
 dtrace and powermetrics where sudo allows them without a password (`guide:"measure"`). Nothing ever asks for one.
+
+## THE RECORDING'S OWN COST
+
+What the numbers hold that is not the app's: the probe's part of every frame on the app's main thread, how much of the
+window server's load is the filming (at rest, against right after), the-eye's own processes. A probe that takes 5% of a
+frame or more distorts the frame rate: narrow it (`probe:{match:["…"]}`) or take the final numbers with `probe:false`.
 
 ## what the app told accessibility
 
@@ -130,8 +141,8 @@ what comes close. The session's last reply ends on the same menu. Every thing th
 | R | the facts: answers to presses with their latency, what moved each motion |
 | M | the motions: what drove each (a SPRING, damping ratio, response · a TIMING CURVE · a PER-FRAME LERP) on its line, fps, hitches, worst gap, extent |
 | S | main-thread stalls the probe measured: how long, the app's own code, the leaf, the stack |
-| F | functions blamed, by main-thread time across the stalls (and Instruments samples with `profile`) |
-| C | CPU and energy: the whole run, then each quarter second (CPU %, mJ, wakeups, GPU mW and window server as root) |
+| F | functions blamed: the app's own first, then what the frameworks did alone, by main-thread time across the stalls (and Instruments samples with `profile`) |
+| C | CPU and energy: the whole run, the recording's own cost, then each quarter second (CPU %, mJ, wakeups, GPU mW and window server as root) |
 | A | what the hand did: each press, scroll, gesture, on what and where |
 | E | what the app told accessibility, each line timed against the press and the motion it fell in |
 | U | the elements on screen as the session ended (role, name, frame, what they sit in, what the hand did there) |

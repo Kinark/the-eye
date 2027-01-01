@@ -7,8 +7,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, loadRun, type Options } from "./analyze.ts";
-import { loadActions, loadSaid, loadStalls, notice, placeSaid, sym, type Seen } from "./notice.ts";
-import { doingThen, inclusive, loadSamples, type Samples } from "./stacks.ts";
+import { blamed, byProbe, loadActions, loadSaid, loadStalls, notice, placeSaid, sym, type Seen } from "./notice.ts";
+import { ENOUGH, doingThen, howMany, inclusive, loadSamples, shareOf, type Samples } from "./stacks.ts";
 import { elements, type AXWindow } from "./still.ts";
 import { loadUnder } from "./under.ts";
 
@@ -47,7 +47,12 @@ const secName = (k: string) => SECTIONS.find((s) => s.k === k)?.name ?? k;
 
 const ms = (x: number) => `${x >= 100 ? x.toFixed(0) : x.toFixed(1)}ms`;
 const at = (t: number) => `${t.toFixed(2)}s`;
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** Shortened where a clause ends, so that what is left still says something. */
+function cut(s: string, n: number): string {
+  if (s.length <= n) return s;
+  const head = s.slice(0, n - 1), end = Math.max(...[" · ", " — ", "; ", ": ", ", ", " ("].map((x) => head.lastIndexOf(x)));
+  return end >= 0.5 * n ? `${head.slice(0, end)} …` : `${head}…`;
+}
 const lines = (f: string) => { try { return readFileSync(f, "utf8").split("\n"); } catch { return []; } };
 const json = (f: string) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return null; } };
 const firstMs = (s: string) => { const m = /(\d+(?:\.\d+)?)ms/.exec(s); return m ? Number(m[1]) : 0; };
@@ -57,7 +62,7 @@ const cache = new Map<string, Index>();
 /** The index of one run folder; rebuilt when its files changed (a running session is re-read every time it is asked). */
 export function runIndex(dir: string, o: Options & { live?: boolean } = {}): Index {
   let key = "";
-  try { key = ["frames.csv", "stalls.json", "extra.json", "ax_tree_end.json", "events.jsonl", "probe.ndjson", "profile.json"].map((f) => { try { return statSync(join(dir, f)).mtimeMs; } catch { return 0; } }).join(","); } catch { /* */ }
+  try { key = ["frames.csv", "stalls.json", "extra.json", "ax_tree_end.json", "events.jsonl", "probe.ndjson", "profile.json", "self.json"].map((f) => { try { return statSync(join(dir, f)).mtimeMs; } catch { return 0; } }).join(","); } catch { /* */ }
   const c = cache.get(dir);
   if (c && c.key === key && !o.live) return c;
   const ix = build(dir, o);
@@ -106,7 +111,7 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
         ].filter(Boolean),
         rank: { ms: g.duration_ms, stutter: g.hitches + 2 * g.long_hitches + g.velocity_jumps + g.stall_pct / 10, sev: g.long_hitches ? 2 : g.hitches ? 1 : 0 }, tags: `motion animation ${by ?? ""}` });
     });
-    if (s.under?.length) add("X", { kind: "under", title: `under the pixels: ${cut(s.under[1] ?? s.under[0], 90)}`, body: s.under, rank: {}, tags: "commits window server frames gpu render" });
+    if (s.under?.length) add("X", { kind: "under", title: `under the pixels: ${s.lost?.short ?? cut(s.under[1] ?? s.under[0], 90)}`, body: s.under, rank: {}, tags: "commits window server frames gpu render" });
     if (s.said?.silent) notes.push(s.said.silent);
   } catch (e: any) { notes.push(`the frames could not be read: ${e.message}`); }
   const rec = (mach: number) => mach - t0Mach;
@@ -114,27 +119,29 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
   // The main thread, held: each stall, and the functions it was in.
   const st = loadStalls(dir);
   if (!st) notes.push(existsSync(join(dir, "probe.ndjson")) ? "the probe found no main-thread stall" : `no probe was inside the app: stalls ${existsSync(join(dir, "profile.json")) ? "are not timed (Instruments sampled the main thread: F, and view:\"stacks\")" : "and the functions that blocked are not measured (a Debug build gets one by itself; profile:true samples the main thread every millisecond)"}`);
-  const fn = new Map<string, { ms: number; n: number; stalls: string[]; lib: boolean }>();
+  const fn = new Map<string, { ms: number; n: number; stalls: string[]; kind: "app" | "frameworks" | "leaf" }>();
   for (const x of st?.stalls ?? []) {
     const t = rec(x.t);
     const share = (v: [string, number][]) => { const by = new Map<string, number>(); for (const [f, c] of v) { const k = sym(f, 90, true); by.set(k, (by.get(k) ?? 0) + c); } return [...by].sort((p, q) => q[1] - p[1]); };
-    const app = share(x.app), leaf = share(x.leaf);
+    const app = share(x.app), sys = share(x.sys ?? []), leaf = share(x.leaf), to = blamed(x);
     // A native stall counts samples (n of them); a page's long frame has no samples, its entries are ms of script.
     const part = (c: number) => (x.n ? c / x.n : c / Math.max(1, x.ms));
-    const who = app[0]?.[0] ?? leaf[0]?.[0] ?? (x.lines?.[0] ?? "");
+    const pct = (c: number) => (x.n ? shareOf(c, x.n) : `${Math.round(100 * Math.min(1, part(c)))}%`);
+    const who = to ? `${sym(to.name, 70)}${to.own || !x.n ? "" : ", none of the app's own code"}` : leaf[0]?.[0] ?? (x.lines?.[0] ?? "");
     const e = add("S", { kind: "stall", t, t1: t + x.ms / 1000,
-      title: `main thread ${x.ongoing ? "STILL blocked after" : "blocked"} ${ms(x.ms)} at ${at(t)}${who ? ` · ${cut(sym(who, 70), 70)}` : x.n ? "" : " (too short to sample)"}`,
+      title: `main thread ${x.ongoing ? "STILL blocked after" : "blocked"} ${ms(x.ms)} at ${at(t)}${byProbe(x)}${who ? ` · ${cut(who, 100)}` : x.n ? "" : " (too short to sample)"}`,
       body: [
-        x.n ? `${x.n} sample${x.n === 1 ? "" : "s"}` : "",
-        app.length ? `the app's own code: ${app.slice(0, 5).map(([f, c]) => `${sym(f, 70)} ${Math.round(100 * Math.min(1, part(c)))}%`).join(" · ")}` : "",
-        leaf.length ? `where it was (leaf): ${leaf.slice(0, 4).map(([f, c]) => `${sym(f, 70)} ${Math.round(100 * Math.min(1, part(c)))}%`).join(" · ")}` : "",
+        x.n ? howMany(x.n) : "",
+        app.length ? `the app's own code: ${app.slice(0, 5).map(([f, c]) => `${sym(f, 70)} ${pct(c)}`).join(" · ")}` : "",
+        sys.length ? `the frameworks alone, no function of the app's own running: ${sys.slice(0, 4).map(([f, c]) => `${sym(f, 70, true)} ${pct(c)}`).join(" · ")}` : "",
+        leaf.length ? `where it was (leaf): ${leaf.slice(0, 4).map(([f, c]) => `${sym(f, 70)} ${pct(c)}`).join(" · ")}` : "",
         ...(x.lines ?? []),
         x.stack.length ? "stack (innermost first):" : "",
         ...x.stack.slice(0, 24).map((f) => `  ${sym(f, 110, true)}`),
       ].filter(Boolean),
       rank: { ms: x.ms, samples: x.n, sev: x.ms >= 100 ? 3 : x.ms >= 50 ? 2 : 1 }, tags: `stall freeze blocked hang main thread ${who}` });
-    for (const [list, lib] of [[app, false], [leaf, true]] as const) for (const [f, c] of list) {
-      const k = `${lib ? "L" : "A"}${f}`, cur = fn.get(k) ?? { ms: 0, n: 0, stalls: [], lib };
+    for (const [list, kind] of [[app, "app"], [sys, "frameworks"], [leaf, "leaf"]] as const) for (const [f, c] of list) {
+      const k = `${kind[0]}${f}`, cur = fn.get(k) ?? { ms: 0, n: 0, stalls: [], kind };
       cur.ms += x.ms * Math.min(1, part(c)); cur.n += x.n ? c : 0; if (!cur.stalls.includes(e.id)) cur.stalls.push(e.id);
       fn.set(k, cur);
     }
@@ -142,11 +149,14 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
   // Instruments, when the session recorded with profile: every main-thread sample, not only the stalls.
   ix.samples = loadSamples(dir, t0Mach, t0Wall);
   const prof = ix.samples.find((x) => !x.onlyStalls), profMs = prof ? prof.at.reduce((s, x) => s + x.ms, 0) : 0;
-  for (const [k, v] of [...fn].sort((p, q) => q[1].ms - p[1].ms)) {
+  // The app's own first, then what the frameworks did alone; where the thread stood (a wait, a retain) blames nobody and comes last.
+  const order = { app: 0, frameworks: 1, leaf: 2 };
+  for (const [k, v] of [...fn].sort((p, q) => order[p[1].kind] - order[q[1].kind] || q[1].ms - p[1].ms)) {
     const name = k.slice(1);
-    add("F", { kind: v.lib ? "leaf" : "app", title: `${sym(name, 90)} — ~${ms(v.ms)} of main-thread blocking in ${v.stalls.length} stall${v.stalls.length === 1 ? "" : "s"}${v.lib ? " (where the thread was)" : " (the app's own code)"}`,
+    const stalls = `${v.stalls.length} stall${v.stalls.length === 1 ? "" : "s"}`;
+    add("F", { kind: v.kind, title: `${sym(name, 90, v.kind === "frameworks")} — ${v.n && v.n < ENOUGH ? `seen in ${v.n} sample${v.n === 1 ? "" : "s"} of ${stalls}, too few to time` : `~${ms(v.ms)} of main-thread blocking in ${stalls}`} (${{ app: "the app's own code", frameworks: "the frameworks alone, none of the app's own code", leaf: "where the thread was" }[v.kind]})`,
       body: [`${v.n ? `samples: ${v.n} · ` : ""}in ${v.stalls.join(", ")}`],
-      rank: { cpu: v.ms, ms: v.ms, samples: v.n }, tags: `function blame culprit cpu heavy ${v.lib ? "library" : "app code"}` });
+      rank: { cpu: v.ms, ms: v.ms, samples: v.n }, tags: `function blame culprit cpu heavy ${v.kind === "app" ? "app code" : "library"}` });
   }
   // The run loop and the graph updates are under everything: they blame nobody and are left out (stacks.ts).
   if (prof) for (const own of [true, false]) {
@@ -157,6 +167,8 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
     }
   }
 
+  // What the recording itself cost: beside the CPU it is part of.
+  const selfE = () => { if (ix.seen?.cost) add("C", { kind: "self", title: `the recording's own cost: ${ix.seen.cost.head || ix.seen.cost.lines[0]}`, body: ix.seen.cost.lines, rank: {}, tags: "overhead the-eye probe filming recording cost window server" }); };
   // CPU and energy, in quarter seconds, from rusage (and powermetrics as root).
   const u = t0Wall ? loadUnder(dir, t0Wall, t0Mach) : null;
   if (u?.vitals.length || u?.cost.length) {
@@ -171,6 +183,7 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
     const peak = Math.max(...all.map(pctOf).filter((x) => !Number.isNaN(x)), 0);
     add("C", { kind: "total", t: 0, t1: ix.span, title: `the whole run: CPU ${tot.s ? ((100 * tot.cpu) / tot.s).toFixed(0) : "?"}% on average (peak ${peak.toFixed(0)}% in a quarter second) · ${tot.mj.toFixed(0)} mJ · ${tot.wk} wakeups`,
       body: [`100% = one core busy · from ${[...u.by.own, ...u.by.root].join(", ")}`], rank: { cpu: tot.s ? (100 * tot.cpu) / tot.s : 0, energy: tot.mj, wake: tot.wk }, tags: "cpu energy power total average" });
+    selfE();
     for (const [k, b] of [...bins].sort((p, q) => p[0] - q[0])) {
       const pct = pctOf(b);
       if (!(pct > 0) && !(b.mj > 0)) continue;
@@ -180,6 +193,8 @@ function build(dir: string, o: Options & { live?: boolean }): Index {
         body: ix.samples.length ? [] : ["what it was busy with was not sampled: profile:true on the session does"], rank: { cpu: Number.isNaN(pct) ? 0 : pct, energy: b.mj, wake: b.wk }, tags: "cpu energy power busy heavy wakeups" });
     }
   }
+
+  if (!ix.entries.some((e) => e.kind === "self")) selfE();
 
   // What the hand did.
   const acts = loadActions(dir, t0Wall);
@@ -277,8 +292,11 @@ export function menuText(ix: Index, o: { title?: string } = {}): string {
   const s = ix.seen, L: string[] = [];
   if (o.title) L.push(o.title);
   L.push(s ? s.verdict : "could not read the frames");
+  // Whether the app or what comes after it lost the frames decides where to look: before any defect, and in full.
+  if (s?.lost) L.push(`WHERE THE FRAMES WENT: ${s.lost.text}`);
   const worst = ix.entries.filter((e) => e.sec === "N").sort((a, b) => (b.kind === "blind" ? 9 : b.rank.sev) - (a.kind === "blind" ? 9 : a.rank.sev)).slice(0, 3);
-  for (const e of worst) L.push(`  ${e.id} ${cut(e.title, 150)}${e.body[0] ? `\n       ${cut(e.body[0].trim(), 140)}` : ""}`);
+  for (const e of worst) L.push(`  ${e.id} ${cut(e.title, 150)}${e.body[0] && !(s?.lost && e.body[0].includes(s.lost.text.replace(/^motion \d+: /, ""))) ? `\n       ${cut(e.body[0].trim(), 140)}` : ""}`);
+  if (s?.cost?.head) L.push(`THE RECORDING'S OWN COST: ${s.cost.head}`);
   L.push(`MENU (${ix.span.toFixed(1)}s recorded at ${ix.hz}Hz) · eye_report {open:"S"} lists a section · {open:"S1"} opens one thing with everything around it · {find:"…"} searches it all`);
   for (const sec of SECTIONS) {
     const es = ix.entries.filter((e) => e.sec === sec.k);
@@ -293,16 +311,16 @@ function preview(k: string, es: Entry[]): string {
   const top = (key: string, n: number) => [...es].filter((e) => (e.rank[key] ?? 0) > 0).sort((a, b) => b.rank[key] - a.rank[key]).slice(0, n);
   const show = (v: Entry[], w = 70) => (v.length ? `: ${v.map((e) => `${e.id} ${cut(e.title, w)}`).join(" · ")}` : "");
   switch (k) {
-    case "N": return show(es.slice(0, 2));
-    case "S": return show(top("ms", 2));
-    case "F": return show(top("cpu", 2), 60);
+    case "N": return ""; // the worst stand right above
+    case "S": return show(top("ms", 2), 110);
+    case "F": { const own = es.filter((e) => e.kind === "app"), rest = es.filter((e) => e.kind !== "app" && e.kind !== "leaf"); return show([...own.slice(0, rest.length ? 1 : 2), ...rest.slice(0, own.length ? 1 : 2)], 120); }
     case "C": return show(top("cpu", 2).filter((e) => e.kind !== "total").slice(0, 1).concat(es.filter((e) => e.kind === "total")), 80);
     case "M": return show(top("stutter", 1));
     case "L": return show(top("travel", 2), 60);
     case "R": return es.length <= 2 ? show(es) : "";
     case "A": case "E": return es.length <= 3 ? show(es, 50) : `: ${es[0].id}…${es[es.length - 1].id}`;
     case "U": return "";
-    default: return show(es.slice(0, 1), 80);
+    default: return show(es.slice(0, 1), 130);
   }
 }
 

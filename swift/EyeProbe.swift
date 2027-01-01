@@ -459,11 +459,17 @@ private func eyeCxxDemangle(_ name: UnsafePointer<CChar>?, _ out: UnsafeMutableP
 /// WHY a frame was late, measured where it happens. A run-loop observer on the main thread marks when each turn
 /// starts and ends; a watcher thread notices a turn that outlives `threshold` (a bit over one display frame) and,
 /// while it lasts, samples the main thread's stack (suspend → walk frame pointers → resume: a few microseconds).
-/// A healthy app costs nothing but the two observer callbacks per turn. Each stall becomes one "H" line, with
+/// Sampling starts at `from`, before a turn is known to be a stall, and is thrown away when it was none: begun at the
+/// threshold, the first 10ms of every stall went unseen, which is most of a 14ms one. A turn shorter than `from`
+/// costs nothing but the two observer callbacks. Each stall becomes one "H" line, with
 /// its frames in "F" lines, on the same mach clock as the ticks and as eye-capture's frames.
 final class EyeMainWatchdog {
     /// Deep on purpose: a SwiftUI layout is easily 100 frames, and what it was laid out for is at the outer end.
-    static let depth = 256, maxSamples = 64
+    static let depth = 256
+    /// Every millisecond for the first 100 samples (the first 100ms tell most of the story), then every 16th, so a long hang stays cheap.
+    static let dense = 100, sparse = 16, maxSamples = 160
+    /// Seconds into a turn at which sampling starts: half a frame at 120Hz.
+    static let from = 0.004
     private let thread: thread_t
     private let lo: UInt, hi: UInt
     /// [0] start of the current run-loop turn (0 = waiting) · [1] start and [2] end of the last turn over the
@@ -518,7 +524,7 @@ final class EyeMainWatchdog {
     }
 
     private func watch() {
-        var since = 0.0, samples: [[UInt]] = [], times: [Double] = [], polls = 0, lastReport = 0.0, closed = 0.0, seen = 0.0
+        var since = 0.0, samples: [[UInt]] = [], times: [Double] = [], polls = 0, lastReport = 0.0, closed = 0.0, seen = 0.0, long = false
         func close(ongoing: Bool) {
             guard since > 0 else { return }
             let now = CACurrentMediaTime()
@@ -527,25 +533,27 @@ final class EyeMainWatchdog {
             if !ongoing { closed = since; since = 0; samples = []; times = []; polls = 0 }
         }
         while running {
-            usleep(3000)
+            usleep(slots[0] > 0 ? 1000 : 3000)
             let s = slots[0], now = CACurrentMediaTime()
-            if since > 0, s != since { close(ongoing: false) }
+            if since > 0, s != since {
+                if long || slots[1] == since { close(ongoing: false) } else { since = 0; samples.removeAll(keepingCapacity: true); times.removeAll(keepingCapacity: true); polls = 0 }
+                long = false
+            }
             // A turn that crossed the threshold and ended between two polls: no time to sample it, still a stall.
             // (Each such turn once; not the one just written out with its samples; and not "none yet": a turn that
             // ran straight into the next without waiting never lands in this slot at all.)
             let ended = slots[1]
             if ended > 0, ended != seen { seen = ended; if ended != closed, ended != since { report(ended, slots[2], [], [], false) } }
-            guard s > 0, now - s >= threshold else { continue }
+            guard s > 0, now - s >= min(EyeMainWatchdog.from, threshold) else { continue }
             if since == 0 { lastReport = now }
             since = s; polls += 1
-            // Dense at first (the first 100ms tell most of the story), then sparser so a long hang stays cheap.
-            if samples.count < EyeMainWatchdog.maxSamples, samples.count < 32 || polls % 8 == 0 {
+            if samples.count < EyeMainWatchdog.maxSamples, samples.count < EyeMainWatchdog.dense || polls % EyeMainWatchdog.sparse == 0 {
                 let n = sample()
                 if n > 0 { samples.append(Array(UnsafeBufferPointer(start: pcs, count: n))); times.append((now - s) * 1000) }
             }
-            close(ongoing: true)
+            if now - s >= threshold { long = true; close(ongoing: true) }
         }
-        close(ongoing: false)
+        if long { close(ongoing: false) }
         done.signal()
     }
 
