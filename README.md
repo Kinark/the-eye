@@ -673,16 +673,16 @@ with the question in big type and three big buttons side by side:
 | **Mi casa su casa** (right) | yes, and yes to this same question for the rest of the session (it is not shown again) |
 
 ← → move the highlight, return / enter takes it, Esc is Nope. A line along the card's bottom edge runs out in 6s, and
-then the card goes away with **no answer, which is never a yes**: nothing is quit, the call that wanted it says so, and
-the same question may be put again later. The lock is gone with the answer, or with the time.
+then the highlighted button is taken. After a question that ran out unanswered, the next one opens with Mi casa su
+casa highlighted (nobody is there), until a question is answered by hand again. The lock is gone with the answer.
 An agent asks with `eye_drive {ask}` (at most 140 characters) and is held until the answer. The server asks by
 itself before it quits something that may be the user's: an app launched by Xcode's Run (`Kill <name>'s Xcode run
 session?`) or a copy outside build folders (`Quit <name>?`), from `duplicates: "quit_others" | "relaunch"` and
 `eye_drive {quit:true}`. A copy this server started itself is quit unasked. A stale older launch of a rebuilt build is still quit unasked, unless it is an Xcode run
 session; the background launch watcher never asks and leaves such a copy running. Over a lock that is already held
 the question is put on that lock (`ask <preselect> <seconds> <text>` on the helper's stdin) and the lock stays. A
-question that cannot be shown (no permission for the lock) is not a yes either. `THE_EYE_ASK=yep|nope|casa|none` answers
-without showing anything: for the tests, and `yep` for a machine left to the agent on purpose. The rules live in `src/ask.ts`; `test/question.mjs` checks them, the keys and the timeout.
+question that cannot be shown (no permission for the lock) is not a no. `THE_EYE_ASK=yep|nope|casa` answers without
+showing anything (tests). The rules live in `src/ask.ts`; `test/question.mjs` checks them, the keys and the timeout.
 
 **Covered windows.** A press on a window hidden behind another app's window is refused. So a session with a hand raises
 the app's window when it opens (`front:false` leaves it), and `eye_snapshot {app}` raises first. Afterwards the exact z-order,

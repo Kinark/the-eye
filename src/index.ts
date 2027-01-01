@@ -433,7 +433,7 @@ function tookBack(l: Lock) {
  * question is put on that lock; otherwise a lock is taken just for it: no countdown, the overlay and the question
  * at once, gone with the answer. Resolves with the helper's answer line, or with why it could not be shown.
  */
-const presentQuestion: Presenter = async (question, seconds) => {
+const presentQuestion: Presenter = async (question, preselect, seconds) => {
   // A ghost takes nothing from the person at the machine, not even a moment for a question.
   if (GHOST.length) return "a test with the ghost hand asks nobody: nothing was shown, and nothing of the user's may be touched";
   ensureBinary();
@@ -442,7 +442,7 @@ const presentQuestion: Presenter = async (question, seconds) => {
       if (!line.includes('"answer"')) continue;
       try {
         const j = JSON.parse(line);
-        if (["nope", "yep", "casa", "none"].includes(j.answer)) return { answer: j.answer, how: j.how, waited_ms: j.waited_ms };
+        if (["nope", "yep", "casa"].includes(j.answer)) return { answer: j.answer, how: j.how, waited_ms: j.waited_ms };
         return `the lock could not show it (${j.how})`;
       } catch {}
     }
@@ -459,10 +459,10 @@ const presentQuestion: Presenter = async (question, seconds) => {
       const t = setTimeout(() => end("no answer came back from the lock"), (seconds + 3) * 1000);
       held.child.stdout!.on("data", on);
       held.child.on("close", gone);
-      held.child.stdin!.write(`ask 1 ${seconds} ${question}\n`);
+      held.child.stdin!.write(`ask ${["nope", "yep", "casa"].indexOf(preselect)} ${seconds} ${question}\n`);
     });
   }
-  const child = spawn(BIN, ["lock", "--style", "question", "--question", question, "--ask-seconds", String(seconds)], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(BIN, ["lock", "--style", "question", "--question", question, "--default", preselect, "--ask-seconds", String(seconds)], { stdio: ["pipe", "pipe", "pipe"] });
   child.stdin!.on("error", () => {});
   child.on("exit", (_code, sig) => { if (sig === "SIGKILL" || sig === "SIGSEGV" || sig === "SIGABRT") spawn(BIN, ["release-cursor"], { stdio: "ignore" }); });
   const done = collect(child);
@@ -928,7 +928,7 @@ function activeJob(id?: string): Job | undefined {
 // What an agent gets on connect is the outline (skills/the-eye/SKILL.md); the chapters come when asked for (guide.ts).
 const INSTRUCTIONS = overview();
 
-const server = new McpServer({ name: "the-eye", version: "0.5.1" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "the-eye", version: "0.5.2" }, { instructions: INSTRUCTIONS });
 
 server.registerTool("eye_status", {
   title: "Displays, the open session right now, who is driving",
@@ -2054,7 +2054,7 @@ server.registerTool("eye_drive", {
     max_seconds: z.number().positive().max(600).optional().describe("The recording stops by itself after this (600 with a hand, 300 watching)."),
     end: z.boolean().optional().describe("End the session after this call: free the user's input, report on the whole of it."),
     quit: z.boolean().optional().describe("Quit the app: with end, after the report; alone with `app`, right away."),
-    ask: z.string().min(1).max(QUESTION_MAX).optional().describe(`Put a yes/no to the person at the machine before something they may mind (at most ${QUESTION_MAX} characters; unanswered after ${ASK_SECONDS}s = no answer, which is not a yes). Returns the answer; nothing else in the call is done.`),
+    ask: z.string().min(1).max(QUESTION_MAX).optional().describe(`Put a yes/no to the person at the machine before something they may mind (at most ${QUESTION_MAX} characters; unanswered after ${ASK_SECONDS}s = yes). Returns the answer; nothing else in the call is done.`),
     probe: z.preprocess(looseProbe, z.union([z.boolean(), z.literal("xcode"), z.object({
       match: z.array(z.string()).optional(), watch: z.array(z.string()).optional(),
       full_walk: z.boolean().optional(), max_layers: z.number().int().positive().optional(),
