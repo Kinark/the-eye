@@ -84,8 +84,8 @@ tests, so wait for them to end or pass `"allow"`). Between calls nothing is quit
 ## The user is asked
 
 Before the-eye quits something that may be the user's (an app running from Xcode, a copy outside build folders), a
-question fills the locked screen: "Nope" · "Yep" (highlighted) · "Mi casa su casa" (yes to this same question for
-the rest of the session). Unanswered after 6s the highlighted one is taken.
+question fills the locked screen: "Nope" · "Yep" · "Mi casa su casa" (yes to this same question for the rest of the
+session).
 
 - Nope = they are using it. The call fails and nothing is quit for 30s. Do not retry.
 - Ask your own with `eye_drive {ask:"…"}` (at most 140 characters) before anything else they might mind. It returns

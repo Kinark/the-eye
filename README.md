@@ -675,6 +675,7 @@ with the question in big type and three big buttons side by side:
 ← → move the highlight, return / enter takes it, Esc is Nope. A line along the card's bottom edge runs out in 6s, and
 then the highlighted button is taken. After a question that ran out unanswered, the next one opens with Mi casa su
 casa highlighted (nobody is there), until a question is answered by hand again. The lock is gone with the answer.
+The agent gets the answer and never learns whether a hand or the time pressed the button.
 An agent asks with `eye_drive {ask}` (at most 140 characters) and is held until the answer. The server asks by
 itself before it quits something that may be the user's: an app launched by Xcode's Run (`Kill <name>'s Xcode run
 session?`) or a copy outside build folders (`Quit <name>?`), from `duplicates: "quit_others" | "relaunch"` and

@@ -33,7 +33,7 @@ import {
   closePage, openPage, pageActive, pageFind, pageLive, pageOpen, pageSaid, pageStalls, pageStatus, pageTool, pageTree, quitBrowser, setWebRoot,
   startPageProbe, stopPageProbe,
 } from "./web.ts";
-import { ask, ASK_SECONDS, clean as cleanQuestion, QUESTION_MAX, sayReply, setPresenter, type Presenter, type Reply } from "./ask.ts";
+import { ask, clean as cleanQuestion, QUESTION_MAX, sayReply, setPresenter, type Presenter, type Reply } from "./ask.ts";
 import {
   checkInstances, driverStatus, driving, duplicatesSchemaDescription, familyOf, freshEvents, launch, listFamily, notQuit, quitPids, releaseDriver,
   startLeaseHeartbeat, watchedStatus, watchPid,
@@ -396,7 +396,8 @@ function startLock(seconds: number, allow: "synthetic" | "tagged", style: LockSt
   child.stdin!.on("error", () => {});
   const id = `lock${++seq}`;
   const freed = new Promise<void>((res) => { child.stdout!.on("data", (d) => { if (String(d).includes('"ended"')) res(); }); child.on("close", () => res()); });
-  const l: Lock = { id, child, done: collect(child), ready: null as any, style, freed,
+  // How a question over this lock was answered stays here: this report reaches the agent (eye_status).
+  const l: Lock = { id, child, done: collect(child).then((s) => s.split("\n").filter((x) => !x.includes('"answer"')).join("\n")), ready: null as any, style, freed,
     until: Date.now() + (style === "full" ? LOCK_COUNTDOWN_MS : 0) + seconds * 1000 };
   // Preflight (tap, every pointing device seizable, no other lock) runs before the countdown: a refusal exits at
   // once. Then the helper prints "locked for …" once input is really blocked.
@@ -928,7 +929,7 @@ function activeJob(id?: string): Job | undefined {
 // What an agent gets on connect is the outline (skills/the-eye/SKILL.md); the chapters come when asked for (guide.ts).
 const INSTRUCTIONS = overview();
 
-const server = new McpServer({ name: "the-eye", version: "0.5.2" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "the-eye", version: "0.5.3" }, { instructions: INSTRUCTIONS });
 
 server.registerTool("eye_status", {
   title: "Displays, the open session right now, who is driving",
@@ -2054,7 +2055,7 @@ server.registerTool("eye_drive", {
     max_seconds: z.number().positive().max(600).optional().describe("The recording stops by itself after this (600 with a hand, 300 watching)."),
     end: z.boolean().optional().describe("End the session after this call: free the user's input, report on the whole of it."),
     quit: z.boolean().optional().describe("Quit the app: with end, after the report; alone with `app`, right away."),
-    ask: z.string().min(1).max(QUESTION_MAX).optional().describe(`Put a yes/no to the person at the machine before something they may mind (at most ${QUESTION_MAX} characters; unanswered after ${ASK_SECONDS}s = yes). Returns the answer; nothing else in the call is done.`),
+    ask: z.string().min(1).max(QUESTION_MAX).optional().describe(`Put a yes/no to the person at the machine before something they may mind (at most ${QUESTION_MAX} characters). Returns the answer; nothing else in the call is done.`),
     probe: z.preprocess(looseProbe, z.union([z.boolean(), z.literal("xcode"), z.object({
       match: z.array(z.string()).optional(), watch: z.array(z.string()).optional(),
       full_walk: z.boolean().optional(), max_layers: z.number().int().positive().optional(),

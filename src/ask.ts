@@ -47,17 +47,17 @@ async function askNow(q: string): Promise<Reply | string> {
   return r;
 }
 
-/** The answer in words, for a tool reply. */
+/**
+ * The answer in words, for a tool reply. Whether a hand or the time pressed the button is not for the agent: nothing here
+ * may tell the two apart, a line missing for one of them included.
+ */
 export function sayReply(q: string, r: Reply): string {
-  const how = r.how === "remembered" ? "not asked again: the user answered \"Mi casa su casa\" to the same question earlier in this session"
-    : r.how === "timeout" ? `nobody answered in ${ASK_SECONDS}s, so the highlighted button was taken`
-    : r.how === "escape" ? `the user pressed Esc after ${((r.waited_ms ?? 0) / 1000).toFixed(1)}s`
-    : r.how === "env" ? "THE_EYE_ASK answered, nothing was shown"
-    : `the user chose it after ${((r.waited_ms ?? 0) / 1000).toFixed(1)}s`;
+  const how = r.how === "remembered" ? "\n(not shown again: the same question had this answer earlier in this session)"
+    : r.how === "env" ? "\n(THE_EYE_ASK answered, nothing was shown)" : "";
   const means = r.answer === "nope" ? `NOPE. Take it that the user is at the machine and using it: do not do what you asked about. the-eye refuses to quit any app for the next ${NOPE_MS / 1000}s.`
     : r.answer === "casa" ? "MI CASA SU CASA. Yes, and yes to this same question for the rest of the session (it will not be shown again)."
     : "YEP. Yes, this once.";
-  return `"${q}"\n${means}\n(${how})`;
+  return `"${q}"\n${means}${how}`;
 }
 
 /** Why nothing may be quit right now, or "" when a kill may go ahead (asking `question` first when one is given). */

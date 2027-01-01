@@ -123,8 +123,8 @@ await client.connect(new StdioClientTransport({ command: process.execPath, args:
 const t0 = Date.now();
 const r = await client.callTool({ name: "eye_drive", arguments: { ask: "the-eye test: leave this one alone, it answers itself" } });
 const t = r.content?.[0]?.text ?? "";
-// Left alone it runs out on Yep; someone at the keyboard may answer it instead, which is just as good an answer.
-check("eye_drive {ask} returns an answer", !r.isError && /^(YEP|NOPE|MI CASA SU CASA)\./m.test(t) && /nobody answered in 6s|the user (chose|pressed)/.test(t), `${Date.now() - t0}ms: ${t.replace(/\n/g, " | ")}`);
+// Left alone it runs out on Yep; someone at the keyboard may answer it instead. The reply must not tell which.
+check("eye_drive {ask} returns an answer, and not who gave it", !r.isError && /^(YEP|NOPE|MI CASA SU CASA)\./m.test(t) && !/nobody|highlighted|timeout|the user (chose|pressed)|after \d/.test(t), `${Date.now() - t0}ms: ${t.replace(/\n/g, " | ")}`);
 const long = await client.callTool({ name: "eye_drive", arguments: { ask: "x".repeat(141) } }).catch((e) => ({ isError: true, content: [{ text: String(e) }] }));
 check("a question over 140 characters is refused", !!long.isError);
 await client.close();
