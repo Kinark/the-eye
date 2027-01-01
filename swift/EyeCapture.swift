@@ -1798,8 +1798,8 @@ func showLockOverlay(until: Date, custom: String? = nil) {
 // MARK: - lock: question mode
 
 /// A question put to the user over a held lock: big type, three big buttons side by side. Left / right move the
-/// highlight, return / enter take it, Esc is "Nope". It answers itself with the highlighted button after `timeout`.
-/// The answer is one JSON line on stdout: {"answer":"nope|yep|casa","how":"key|escape|timeout","waited_ms":…}.
+/// highlight, return / enter take it, Esc is "Nope". Left alone it goes away after `timeout` with no answer.
+/// The answer is one JSON line on stdout: {"answer":"nope|yep|casa|none","how":"key|escape|timeout","waited_ms":…}.
 let questionMaxChars = 140
 let questionDeaf = 0.175
 let questionKeys: Set<Int64> = [36, 76, 53, 123, 124] // return, enter, esc, left, right
@@ -1889,7 +1889,7 @@ func presentQuestion(_ text: String, preselect: Int, timeout: Double, then done:
         buttons.append(row)
         let hint = CATextLayer(); hint.contentsScale = screen.backingScaleFactor; hint.alignmentMode = .center
         hint.frame = CGRect(x: pad, y: hintY, width: inner, height: 18)
-        hint.string = NSAttributedString(string: "←  →  choose   ·   return  takes it   ·   esc  Nope   ·   left alone, the highlighted answer is taken in \(Int(timeout.rounded()))s",
+        hint.string = NSAttributedString(string: "←  →  choose   ·   return  takes it   ·   esc  Nope   ·   left alone for \(Int(timeout.rounded()))s, nothing is done",
                                          attributes: [.font: hFont, .foregroundColor: NSColor(white: 1, alpha: 0.5)])
         card.addSublayer(hint)
         // The time left, as a line along the card's bottom edge that runs out.
@@ -1915,10 +1915,12 @@ func presentQuestion(_ text: String, preselect: Int, timeout: Double, then done:
         guard questionOpen else { return }
         questionOpen = false; questionKey = nil; timer?.cancel()
         if how == "escape" { choice = 0 }
+        // Left alone is no answer, whatever was highlighted: nobody may be there to mind.
+        let silent = how == "timeout"
         // The answer goes out at once: the caller is not kept waiting for the card to leave.
-        print(json(["answer": ids[choice], "how": how, "waited_ms": Int((CACurrentMediaTime() - t0) * 1000)]))
+        print(json(["answer": silent ? "none" : ids[choice], "how": how, "waited_ms": Int((CACurrentMediaTime() - t0) * 1000)]))
         fflush(stdout)
-        paint(pop: true)
+        if !silent { paint(pop: true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             windows.forEach { $0.orderOut(nil) }
             done()

@@ -1,7 +1,8 @@
-// bun test/question.mjs — question mode. **Takes the real input lock** for about fifteen seconds in all.
-// 1. ask.ts on its own: what Nope / Yep / Mi casa su casa and a timeout mean for the rest of the session.
-// 2. The helper: the first 175ms are deaf, arrows move the highlight, return takes it, Esc is Nope, time runs out on
-//    the highlighted button, and a question can be put over a lock that is already held.
+// bun test/question.mjs [rules] — question mode. **Takes the real input lock** for about fifteen seconds in all;
+// `rules` is the first part alone, which takes nothing.
+// 1. ask.ts on its own: what Nope / Yep / Mi casa su casa and silence mean for the rest of the session.
+// 2. The helper: the first 175ms are deaf, arrows move the highlight, return takes it, Esc is Nope, left alone it ends
+//    with no answer, and a question can be put over a lock that is already held.
 // 3. The server: eye_drive {ask} returns the answer.
 // Keys come from a separate untagged process; the locks run with --allow tagged so they count as the user's.
 import { spawn, spawnSync } from "node:child_process";
@@ -10,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ask, mayKill, setPresenter } from "../src/ask.ts";
+import { ask, mayKill, sayReply, setPresenter } from "../src/ask.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const bin = join(ROOT, "bin", "eye-capture");
@@ -22,23 +23,28 @@ const check = (name, ok, detail = "") => { if (!ok) failed++; console.log(`${ok 
 {
   const shown = [];
   let next = { answer: "yep", how: "key" };
-  setPresenter(async (q, pre) => { shown.push([q, pre]); return next; });
-  await ask("One?");
-  check("a first question opens on Yep", shown[0][1] === "yep");
-  next = { answer: "yep", how: "timeout" };
-  await ask("Two?");
+  setPresenter(async (q) => { shown.push(q); return next; });
+  check("Yep: the kill goes ahead", (await mayKill("Quit One?")) === "");
+  // Left alone it is no answer, whatever button was highlighted when the time ran out.
   next = { answer: "casa", how: "timeout" };
-  await ask("Three?");
-  check("after one that ran out, the next opens on Mi casa su casa", shown[2][1] === "casa", shown.map((s) => s[1]).join(" "));
-  const again = await ask("Three?");
-  check("Mi casa su casa: the same question is not shown again", shown.length === 3 && again.answer === "casa" && again.how === "remembered");
-  check("a kill goes ahead while nobody said Nope", (await mayKill()) === "");
+  const silent = await ask("Two?");
+  check("left alone = no answer", silent.answer === "none" && /^NO ANSWER\. That is not a yes/m.test(sayReply("Two?", silent)), JSON.stringify(silent));
+  const alone = await mayKill("Kill Demo's Xcode run session?");
+  check("and nothing is quit", /nobody answered "Kill Demo's Xcode run session\?" in 6s, so nothing was quit/.test(alone), alone);
+  next = "the question could not be shown: preflight: no permission";
+  const unseen = await mayKill("Quit Three?");
+  check("nor when the question could not be shown", /could not be asked "Quit Three\?".*so nothing was quit/.test(unseen), unseen);
+  check("silence is not remembered: the question is put again", (next = { answer: "casa", how: "key" }, (await ask("Two?")).answer === "casa") && shown.length === 5, `${shown.length} shown`);
+  const again = await ask("Two?");
+  check("Mi casa su casa: the same question is not shown again", shown.length === 5 && again.answer === "casa" && again.how === "remembered");
+  check("a kill that needs no question goes ahead while nobody said Nope", (await mayKill()) === "");
   next = { answer: "nope", how: "key" };
   const refused = await mayKill("Quit Demo?");
   check("Nope refuses the kill", /Nope/.test(refused), refused);
   const later = await mayKill("Quit Other?");
-  check("and every other kill for 30s, without asking", /Nope/.test(later) && shown.length === 4, `${shown.length} shown`);
+  check("and every other kill for 30s, without asking", /Nope/.test(later) && shown.length === 6, `${shown.length} shown`);
 }
+if (process.argv[2] === "rules") { console.log(failed ? `\n${failed} FAILED` : "\nall rules hold"); process.exit(failed ? 1 : 0); }
 
 // ---- 2. the helper
 mkdirSync("/tmp/the-eye-test", { recursive: true });
@@ -95,10 +101,10 @@ const answered = async (o, ms = 1500) => { for (let i = 0; i < ms / 20 && !o.ans
 }
 {
   const t0 = Date.now();
-  const o = lock(["--style", "question", "--question", "Nobody home?", "--default", "casa", "--ask-seconds", "1"]);
+  const o = lock(["--style", "question", "--question", "Nobody home?", "--ask-seconds", "1"]);
   await o.engaged;
   const a = await answered(o, 3000); await o.closed;
-  check("unanswered, the highlighted button is taken when time runs out", a?.answer === "casa" && a?.how === "timeout" && Date.now() - t0 < 2600, `${JSON.stringify(a)} in ${Date.now() - t0}ms`);
+  check("left alone it ends with no answer", a?.answer === "none" && a?.how === "timeout" && Date.now() - t0 < 2600, `${JSON.stringify(a)} in ${Date.now() - t0}ms`);
 }
 {
   const o = lock(["--style", "quick", "--seconds", "8"]);
@@ -123,8 +129,8 @@ await client.connect(new StdioClientTransport({ command: process.execPath, args:
 const t0 = Date.now();
 const r = await client.callTool({ name: "eye_drive", arguments: { ask: "the-eye test: leave this one alone, it answers itself" } });
 const t = r.content?.[0]?.text ?? "";
-// Left alone it runs out on Yep; someone at the keyboard may answer it instead, which is just as good an answer.
-check("eye_drive {ask} returns an answer", !r.isError && /^(YEP|NOPE|MI CASA SU CASA)\./m.test(t) && /nobody answered in 6s|the user (chose|pressed)/.test(t), `${Date.now() - t0}ms: ${t.replace(/\n/g, " | ")}`);
+// Left alone there is no answer; someone at the keyboard may answer it instead, which is just as good an answer.
+check("eye_drive {ask} returns an answer", !r.isError && /^(YEP|NOPE|MI CASA SU CASA|NO ANSWER)\./m.test(t) && /nobody answered in 6s|the user (chose|pressed)/.test(t), `${Date.now() - t0}ms: ${t.replace(/\n/g, " | ")}`);
 const long = await client.callTool({ name: "eye_drive", arguments: { ask: "x".repeat(141) } }).catch((e) => ({ isError: true, content: [{ text: String(e) }] }));
 check("a question over 140 characters is refused", !!long.isError);
 await client.close();

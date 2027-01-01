@@ -85,8 +85,10 @@ tests, so wait for them to end or pass `"allow"`). Between calls nothing is quit
 
 Before the-eye quits something that may be the user's (an app running from Xcode, a copy outside build folders), a
 question fills the locked screen: "Nope" · "Yep" (highlighted) · "Mi casa su casa" (yes to this same question for
-the rest of the session). Unanswered after 6s the highlighted one is taken.
+the rest of the session). Left alone for 6s it goes away with no answer, and no answer is not a yes: nothing is quit.
 
+- No answer, or a question that could not be shown: the call says so. Go on with what runs (`duplicates:"allow"`, another
+  copy), or tell the user what you need quit. Asking again at once only holds their input again.
 - Nope = they are using it. The call fails and nothing is quit for 30s. Do not retry.
 - Ask your own with `eye_drive {ask:"…"}` (at most 140 characters) before anything else they might mind. It returns
   the answer; nothing else in that call is done.

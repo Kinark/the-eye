@@ -123,6 +123,8 @@ type Capture = {
   under?: Under | null;
   /** The end of the stretch in which the-eye's own processes are billed is taken (cost.ts), while they still run. */
   billed?: Promise<void>;
+  /** What is on the screen changes as the filming stops (the lock's overlay goes with it): the two cannot be compared. */
+  unlike?: boolean;
 };
 const bill = (c: Capture) => (c.billed ??= cpuNow().then((to) => { if (to) keepSelf(c.dir, { to }); }));
 const captures = new Map<string, Capture>();
@@ -180,7 +182,7 @@ function startCapture(p: {
     // Ended on its own (not stopped by a call): keep why, so the next call can say so.
     // (Exit 0 is a `seconds` run reaching its end: finished, not died.)
     if (captures.has(id) && !c.stopping && c.child.exitCode !== 0) diedCaptures.push(`${id} "${c.label}" ended after ${((Date.now() - c.started) / 1000).toFixed(1)}s: ${msg.slice(-600)}`);
-  }).finally(() => { captures.delete(id); endUnder(c.under); });
+  }).finally(() => { captures.delete(id); if (c.child.exitCode !== 0) endUnder(c.under); }); // one that ran its length goes on to stopCapture
   return c;
 }
 
@@ -351,13 +353,17 @@ async function endChild<T>(child: ChildProcess, done: Promise<T>, sig: NodeJS.Si
   return { out, killed };
 }
 
+const UNFILMED_MS = 500;
 async function stopCapture(c: Capture) {
   c.stopping = true;
   await bill(c);
   c.events?.kill("SIGTERM"); c.fingers?.kill("SIGTERM");
-  const underDone = stopUnder(c.under);
+  const readers = c.under;
+  c.under = null; // or they would end with the capture
   const { out, killed } = await endChild(c.child, c.done, "SIGTERM", 6000);
-  await underDone;
+  // The window server goes on being read for half a second with nobody filming: the difference is what filming cost.
+  if (readers && !c.unlike && c.child.exitCode === 0) { const from = Date.now() / 1000; await sleep(UNFILMED_MS); keepSelf(c.dir, { unfilmed: [from, Date.now() / 1000] }); }
+  await stopUnder(readers);
   if (killed) c.profileNote = `${c.profileNote ?? ""}\nWARNING: capture helper did not exit on SIGTERM and was killed${existsSync(c.csv + ".meta.json") ? "" : " (no meta written)"}`.trim();
   if (c.trace) {
     const t = c.trace;
@@ -427,7 +433,7 @@ function tookBack(l: Lock) {
  * question is put on that lock; otherwise a lock is taken just for it: no countdown, the overlay and the question
  * at once, gone with the answer. Resolves with the helper's answer line, or with why it could not be shown.
  */
-const presentQuestion: Presenter = async (question, preselect, seconds) => {
+const presentQuestion: Presenter = async (question, seconds) => {
   // A ghost takes nothing from the person at the machine, not even a moment for a question.
   if (GHOST.length) return "a test with the ghost hand asks nobody: nothing was shown, and nothing of the user's may be touched";
   ensureBinary();
@@ -436,7 +442,7 @@ const presentQuestion: Presenter = async (question, preselect, seconds) => {
       if (!line.includes('"answer"')) continue;
       try {
         const j = JSON.parse(line);
-        if (["nope", "yep", "casa"].includes(j.answer)) return { answer: j.answer, how: j.how, waited_ms: j.waited_ms };
+        if (["nope", "yep", "casa", "none"].includes(j.answer)) return { answer: j.answer, how: j.how, waited_ms: j.waited_ms };
         return `the lock could not show it (${j.how})`;
       } catch {}
     }
@@ -453,10 +459,10 @@ const presentQuestion: Presenter = async (question, preselect, seconds) => {
       const t = setTimeout(() => end("no answer came back from the lock"), (seconds + 3) * 1000);
       held.child.stdout!.on("data", on);
       held.child.on("close", gone);
-      held.child.stdin!.write(`ask ${["nope", "yep", "casa"].indexOf(preselect)} ${seconds} ${question}\n`);
+      held.child.stdin!.write(`ask 1 ${seconds} ${question}\n`);
     });
   }
-  const child = spawn(BIN, ["lock", "--style", "question", "--question", question, "--default", preselect, "--ask-seconds", String(seconds)], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(BIN, ["lock", "--style", "question", "--question", question, "--ask-seconds", String(seconds)], { stdio: ["pipe", "pipe", "pipe"] });
   child.stdin!.on("error", () => {});
   child.on("exit", (_code, sig) => { if (sig === "SIGKILL" || sig === "SIGSEGV" || sig === "SIGABRT") spawn(BIN, ["release-cursor"], { stdio: "ignore" }); });
   const done = collect(child);
@@ -872,6 +878,7 @@ function startJob(p: RecordParams): Job {
       }
     }
     if (job.lock) job.lockResult = await stopLock(job.lock);
+    c.unlike = !!job.lock && !(hasCmd && !job.stopped);
     job.state = "finishing";
     if (hasCmd && !job.stopped) await sleep(p.post_ms ?? 1000);
     const helperOut = await stopCapture(c);
@@ -921,7 +928,7 @@ function activeJob(id?: string): Job | undefined {
 // What an agent gets on connect is the outline (skills/the-eye/SKILL.md); the chapters come when asked for (guide.ts).
 const INSTRUCTIONS = overview();
 
-const server = new McpServer({ name: "the-eye", version: "0.5.0" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "the-eye", version: "0.5.1" }, { instructions: INSTRUCTIONS });
 
 server.registerTool("eye_status", {
   title: "Displays, the open session right now, who is driving",
@@ -1761,17 +1768,11 @@ async function endDrive(why: string, quitToo = false): Promise<string> {
   d.job.cmd?.kill("SIGTERM");
   d.job.stopNow();
   await Promise.race([cap.done, sleep(6500)]);
-  // The window server's load goes on being read for half a second with the window where it was and nobody filming it:
-  // the difference is what filming cost.
-  const unfilmed = d.target ? cpuNow() : undefined;
+  // The window server goes on being read for half a second with the window where it was and nobody filming it
+  // (stopCapture): nothing may move or ask anything of the app before that is over.
+  await sleep(UNFILMED_MS + 50);
   // The elements on screen as it ended, for the menu's search (the window is still where the session put it).
   if (d.target) await axTree({ rect: d.job.rect, display: d.job.display, process: String(d.target.pid), mode: "basic", out: join(cap.dir, "ax_tree_end.json") }).catch(() => {});
-  const u0 = await unfilmed;
-  if (u0) {
-    await sleep(500 - (Date.now() - u0.t * 1000));
-    const u1 = await cpuNow();
-    if (u1) keepSelf(cap.dir, { after: [u0, u1] });
-  }
   const back = d.raised ? await restoreWindow(d.raised) : "";
   const freed = d.lock ? await stopLock(d.lock) : "";
   const final = await d.job.finished;
@@ -2053,7 +2054,7 @@ server.registerTool("eye_drive", {
     max_seconds: z.number().positive().max(600).optional().describe("The recording stops by itself after this (600 with a hand, 300 watching)."),
     end: z.boolean().optional().describe("End the session after this call: free the user's input, report on the whole of it."),
     quit: z.boolean().optional().describe("Quit the app: with end, after the report; alone with `app`, right away."),
-    ask: z.string().min(1).max(QUESTION_MAX).optional().describe(`Put a yes/no to the person at the machine before something they may mind (at most ${QUESTION_MAX} characters; unanswered after ${ASK_SECONDS}s = yes). Returns the answer; nothing else in the call is done.`),
+    ask: z.string().min(1).max(QUESTION_MAX).optional().describe(`Put a yes/no to the person at the machine before something they may mind (at most ${QUESTION_MAX} characters; unanswered after ${ASK_SECONDS}s = no answer, which is not a yes). Returns the answer; nothing else in the call is done.`),
     probe: z.preprocess(looseProbe, z.union([z.boolean(), z.literal("xcode"), z.object({
       match: z.array(z.string()).optional(), watch: z.array(z.string()).optional(),
       full_walk: z.boolean().optional(), max_layers: z.number().int().positive().optional(),

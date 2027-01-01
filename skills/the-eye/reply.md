@@ -47,14 +47,17 @@ measurement is missing.
 
 It opens with a verdict: SMOOTH · MOSTLY SMOOTH · ROUGH · BROKEN · NOTHING MOVED. Then, for a motion well
 below the display's rate, WHERE THE FRAMES WENT: lost IN the app (its code did not send them), AFTER the app (it sent
-them and the window server did not show them: what it has to draw costs too much, the animating code does not) or on both
-sides. Look there first. Then, worst first, each thing a
+them and the window server did not show them) or on both sides. AFTER is a place, not a verdict on the code: the server
+draws whatever the app's updates change, so an app that changes too much per update loses its frames there too, and the
+filming takes its part: the line says how much, or that it could not be read. Look there first. Then, worst first, each thing a
 viewer would have noticed: freezes, judder, jumps, flashes, slow answers to input.
 
 - ✗ = clearly visible
 - ~ = visible if you look
 - · = a fact, not a defect ("at rest 125ms … between motion 2 and motion 3": one thing had ended before the next began;
-  not a freeze)
+  not a freeze; "the hand stood still": what it holds stood because your own hand paused)
+- "while the hand went on 140pt …: what it holds did not follow" = the thing in the hand stood still though the hand did
+  not. Either it is meant to (a snap, a threshold, cells) or the drag was not answered
 
 Read the verdict; open what you need from the menu.
 
@@ -103,8 +106,10 @@ dtrace and powermetrics where sudo allows them without a password (`guide:"measu
 
 ## THE RECORDING'S OWN COST
 
-What the numbers hold that is not the app's: the probe's part of every frame on the app's main thread, how much of the
-window server's load is the filming (at rest, against right after), the-eye's own processes. A probe that takes 5% of a
+What the numbers hold that is not the app's: the probe's part of every frame on the app's main thread, the frames the
+filming cost (what the window server made a second, and ms for each, filmed and right after), the-eye's own processes.
+FILMING COST FRAMES = the frame rates in this report are lower than what a person sees: compare runs with each other, and
+do not go looking in the app for frames the film took. A probe that takes 5% of a
 frame or more distorts the frame rate: narrow it (`probe:{match:["…"]}`) or take the final numbers with `probe:false`.
 
 ## what the app told accessibility

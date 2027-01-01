@@ -70,7 +70,9 @@ LOOKED BROKEN: 1 freeze, 1 juddering motion · 71.7 fps of 120 while moving.
 
 **Where the frames went.** Under the verdict of a motion that ran well below the display's rate stands what decides
 where to look, before any defect: `WHERE THE FRAMES WENT: the app sent 113 updates/s, the display showed 69 of them …:
-lost AFTER the app, in the window server` (or `IN the app`, or `on BOTH sides`; `whereLost` in `src/under.ts`). Sent =
+lost AFTER the app, in the window server` (or `IN the app`, or `on BOTH sides`; `whereLost` in `src/under.ts`). That is
+where, not whose fault: the server draws whatever the app's updates change, and draws it once more for the film, so the
+line also says how long a frame took it and how much of that was the filming, or that this could not be read. Sent =
 the app's commits; shown = display frames that carried a change of its windows (dtrace; without root, the display's
 frames); and when the recording itself caught fewer than were shown, it says so. Without readings nothing is claimed.
 
@@ -80,7 +82,8 @@ Verdicts: `LOOKED SMOOTH` · `MOSTLY SMOOTH` (visible only if you look for it) �
 | noticed | rule |
 |---|---|
 | **HUNG / FROZE / hiccup** | a frame arrived ≥3 refreshes late once a motion is under way; late frames that changed nothing (the capture delivers identical "new" images mid-freeze) are merged into the same freeze, while a slow ease-out tail, which still delivers a frame every refresh, never counts (and well past its own cadence): ≥100ms / ≥50ms / less. A freeze long enough to split one motion into two is still one freeze ("stopped dead at 350pt and carried on") |
-| **at rest** (a fact) | a silence of 50ms or more between two motions, too short for `split_gap_ms`: the first had run out, its frames on time to the end, each changing less until the next would have changed nothing, and the second starts from nothing. A freeze breaks off at speed, or in a tail that already came late, and its first frame back is the largest because it carries what was missed (`restedBefore` in `src/analyze.ts`). Each part is a motion of its own |
+| **while the hand went on** | during a stop of 100ms or more the pointer's log (`cursor.csv`) has the hand still moving with a button down: what it holds did not follow. Meant (a snap, a threshold, a thing that moves by cells) or not, the app did that, and it is not a picture that came late |
+| **at rest** (a fact) | the hand that holds a button stopped as the picture stopped and went on as it went on (`handDuring` in `src/notice.ts`): the thing stood because the hand did. Or a silence of 50ms or more between two motions, too short for `split_gap_ms`: the first had run out, its frames on time to the end, each changing less until the next would have changed nothing, and the second starts from nothing. A freeze breaks off at speed, or in a tail that already came late, and its first frame back is the largest because it carries what was missed (`restedBefore` in `src/analyze.ts`). Each part is a motion of its own |
 | **JUDDER / uneven** | more than a quarter / a tenth of a motion's frames arrived late, with no single freeze to blame |
 | **steady low rate** | evenly every N refreshes (60 on a 120Hz display): something *drives* it at that rate — a timer, a 60Hz display link, video, ProMotion throttling — rather than frames being dropped |
 | **sparse** | under 75% of the display rate and none of the above: choppy, or simply something that updates now and then |
@@ -334,13 +337,18 @@ and, when it is not this session's own, how long ago it was recorded. A word tha
 lists what comes close and what this session has recorded (`src/runs.ts`, `bun test/runs.mjs`).
 
 **What did the recording itself cost?** `THE RECORDING'S OWN COST` in the menu, in full in section C (`src/cost.ts`,
-`bun test/cost.mjs`): the probe's part of every frame on the app's main thread; the window server's load at rest while
-filming against the half second right after, with the window still in place and nobody filming it (under 10 points is
-no difference: `ps` counts in hundredths of a second and that load wanders by itself); and the CPU of the-eye's own
-processes, which is in the whole machine's CPU and power but not in the app's. Measured on a 1504×847pt window on an M4 Max,
+`bun test/cost.mjs`): the probe's part of every frame on the app's main thread; **the frames the filming cost**: how many
+the window server made a second and how long each took it, in the last half second of the film against the half second
+right after, with the window still in place and nobody filming it; and the CPU of the-eye's own processes, which is in
+the whole machine's CPU and power but not in the app's. Only like is compared with like (the app moving both times, or at
+rest both times, when the lock's overlay keeps the server drawing); otherwise it says that the cost could not be read.
+It is counted in frames and not in CPU load because the load goes the wrong way: a server that cannot draw a frame
+within a refresh draws every other one and is billed less for it. On a 1504×847pt window of glass and blurs a small dot was
+shown 54 times a second while filmed, at 6.7ms a frame, and 119 times by a meter that does not film, while the load
+read 79% of a core with and 90% without. In the same app with its panels,
+glass, blurs and shadows taken out a frame took 1.9ms and the server made 120 a second, filmed. Measured earlier on a 1504×847pt window on an M4 Max,
 filmed and not in turn: 60 moving layers, 120 display updates/s either way, the window server at 43–52% of a core
-without and 45–49% with; 600 layers, 60–67/s and 70–75% without, 58–59/s and 77–81% with. What filming adds while things
-move is not read per run: the comparison at rest is.
+without and 45–49% with; 600 layers, 60–67/s and 70–75% without, 58–59/s and 77–81% with.
 
 ## Accessibility (AX) context
 
@@ -665,16 +673,16 @@ with the question in big type and three big buttons side by side:
 | **Mi casa su casa** (right) | yes, and yes to this same question for the rest of the session (it is not shown again) |
 
 ← → move the highlight, return / enter takes it, Esc is Nope. A line along the card's bottom edge runs out in 6s, and
-then the highlighted button is taken. After a question that ran out unanswered, the next one opens with Mi casa su
-casa highlighted (nobody is there), until a question is answered by hand again. The lock is gone with the answer.
+then the card goes away with **no answer, which is never a yes**: nothing is quit, the call that wanted it says so, and
+the same question may be put again later. The lock is gone with the answer, or with the time.
 An agent asks with `eye_drive {ask}` (at most 140 characters) and is held until the answer. The server asks by
 itself before it quits something that may be the user's: an app launched by Xcode's Run (`Kill <name>'s Xcode run
 session?`) or a copy outside build folders (`Quit <name>?`), from `duplicates: "quit_others" | "relaunch"` and
 `eye_drive {quit:true}`. A copy this server started itself is quit unasked. A stale older launch of a rebuilt build is still quit unasked, unless it is an Xcode run
 session; the background launch watcher never asks and leaves such a copy running. Over a lock that is already held
 the question is put on that lock (`ask <preselect> <seconds> <text>` on the helper's stdin) and the lock stays. A
-question that cannot be shown (no permission for the lock) is not a no. `THE_EYE_ASK=yep|nope|casa` answers without
-showing anything (tests). The rules live in `src/ask.ts`; `test/question.mjs` checks them, the keys and the timeout.
+question that cannot be shown (no permission for the lock) is not a yes either. `THE_EYE_ASK=yep|nope|casa|none` answers
+without showing anything: for the tests, and `yep` for a machine left to the agent on purpose. The rules live in `src/ask.ts`; `test/question.mjs` checks them, the keys and the timeout.
 
 **Covered windows.** A press on a window hidden behind another app's window is refused. So a session with a hand raises
 the app's window when it opens (`front:false` leaves it), and `eye_snapshot {app}` raises first. Afterwards the exact z-order,

@@ -1,15 +1,20 @@
 // What a recording costs the thing it records. Three parts, from the one that distorts most to the one that distorts
 // least: the probe walks the app's layers on the app's own main thread every frame; the window server draws the window
 // once more for the capture; and the-eye's own processes run beside it all. The first is logged tick by tick
-// (probe.ndjson), the second is the window server while filming against the same window right after filming stopped,
-// the third is what the kernel billed them. The last two are read with `ps`, which needs no root (self.json).
+// (probe.ndjson), the second is the window server's own account of its frames (signposts, no root) while filming against
+// the same window right after filming stopped, the third is what the kernel billed them, read with `ps` (self.json).
+//
+// The second is counted in frames and in ms a frame, never in CPU load. A window server that cannot draw a frame within
+// a refresh draws every other one, and its load FALLS: a dot shown 57 times a second while filmed and 119 when not read as
+// 79% of a core against 90%, "no difference".
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** CPU seconds used so far, wall time `t`: the window server, and the-eye's own processes by name. */
 type Cpu = { t: number; ws: number; eye: Record<string, number> };
-type Self = { from?: Cpu; to?: Cpu; after?: [Cpu, Cpu] };
+/** `unfilmed`: from when to when (Unix s) the readers went on with the window in place and nobody filming it. */
+type Self = { from?: Cpu; to?: Cpu; unfilmed?: [number, number] };
 
 /** What the server starts for a recording. Whatever else it started (a driver command, a browser) is not the recording's cost. */
 const OURS = /^(eye-capture|log|sudo|dtrace|powermetrics|script|sh|cat|xctrace)$/;
@@ -35,7 +40,7 @@ export function cpuNow(): Promise<Cpu | undefined> {
 export function keepSelf(dir: string, part: Self) {
   try { writeFileSync(join(dir, "self.json"), JSON.stringify({ ...loadSelf(dir), ...part })); } catch { /* run dir gone */ }
 }
-function loadSelf(dir: string): Self { try { return JSON.parse(readFileSync(join(dir, "self.json"), "utf8")); } catch { return {}; } }
+export function loadSelf(dir: string): Self { try { return JSON.parse(readFileSync(join(dir, "self.json"), "utf8")); } catch { return {}; } }
 
 /** The probe's walks: when each began (mach s) and how long it held the main thread (ms). */
 export type Walks = { hz: number; layers: number; web: boolean; at: [number, number][] };
@@ -62,14 +67,39 @@ export function walked(at: [number, number][], from: number, ms: number): number
 
 const median = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : 0);
 const ms = (x: number) => `${x >= 100 ? x.toFixed(0) : x.toFixed(1)}ms`;
-/** `ps` counts in hundredths of a second and the window server's load wanders by itself: less than this is no difference. */
-const NOISE = 10;
-
+/** What the window server did in a stretch: frames a second, ms to render one, and the updates a second the app sent. */
+type Drew = { fps: number; render: number; sent: number };
+/** What filming cost: the same picture drawn while filmed and right after. `why` when the two cannot be compared. */
+export type Filming = { on?: Drew; off?: Drew; lost: number; added: number; why?: string };
 /**
- * The cost, in lines: the one worth a place at the top first. `restWs`: the window server's load while the recording
- * ran and nothing moved, % of a core (powermetrics); without it the whole run's average stands in.
+ * `end`: the last filmed frame, `off`: the unfilmed stretch after it (both run clock, s). Only like is compared with like:
+ * an app that went on moving, or one that was at rest before and after (the lock's overlay keeps the server drawing).
  */
-export function selfCost(dir: string, o: { restWs?: number; app?: string } = {}): { head: string; lines: string[] } | null {
+export function filming(frames: { t: number; render: number }[], commits: { t: number }[], end: number, off: [number, number], hz: number): Filming {
+  const drew = (a: number, b: number): Drew & { n: number } => {
+    const f = frames.filter((x) => x.t >= a && x.t < b);
+    return { n: f.length, fps: f.length / (b - a), render: median(f.map((x) => x.render)), sent: commits.filter((c) => c.t >= a && c.t < b).length / (b - a) };
+  };
+  // The stream's own end costs a frame or two: neither side counts it.
+  const on = drew(end - 0.6, end - 0.05), un = drew(off[0] + 0.05, off[1]);
+  const no = (why: string): Filming => ({ lost: 0, added: 0, why });
+  if (off[1] - off[0] < 0.2 || on.n < 8 || un.n < 8) return no("too little was being drawn when it stopped to compare with");
+  if (on.sent >= 10 !== un.sent >= 10 || (on.sent >= 10 && Math.abs(on.sent - un.sent) > 0.35 * Math.max(on.sent, un.sent))) return no("the app was not doing the same before and after it stopped");
+  return { on, off: un, lost: Math.max(0, Math.min(hz, un.fps) - on.fps), added: on.render - un.render };
+}
+/** Fewer frames a second than this, or less added to a frame (ms), is no difference: the server's pace wanders by itself. */
+const FEW = 0.08, LITTLE = 0.5;
+export const filmingLost = (f: Filming | undefined, hz: number) => !!f?.on && f.lost >= FEW * hz;
+function filmingText(f: Filming, hz: number): string {
+  if (!f.on || !f.off) return `what filming cost in frames could not be read: ${f.why}`;
+  const r = (x: number) => x.toFixed(0), each = `${ms(f.on.render)} to draw one, ${ms(f.off.render)} without`, state = f.on.sent >= 10 ? "moving" : "at rest";
+  return filmingLost(f, hz) ? `FILMING COST FRAMES: the window server made ${r(f.on.fps)} a second while this was filmed and ${r(f.off.fps)} right after, the app ${state} both times (${each}): the frame rates here are lower than what a person sees without the recording`
+    : f.added >= LITTLE ? `filming made each frame of the window server dearer (${each}, a refresh is ${ms(1000 / hz)}) and lost none with the app ${state}${state === "at rest" ? "; while it moves there is less room" : ""}`
+    : `filming cost no frames that can be told (the app ${state}: ${r(f.on.fps)} a second with it, ${r(f.off.fps)} without; ${each})`;
+}
+
+/** The cost, in lines: the ones worth a place at the top first. */
+export function selfCost(dir: string, o: { film?: Filming; hz?: number; app?: string } = {}): { head: string; lines: string[] } | null {
   const w = loadWalks(join(dir, "probe.ndjson")), s = loadSelf(dir), L: string[] = [], H: string[] = [];
   if (w) {
     const v = w.at.map((x) => x[1]).sort((a, b) => a - b), mid = v[v.length >> 1], frame = 1000 / w.hz, part = Math.round((100 * mid) / frame);
@@ -77,15 +107,7 @@ export function selfCost(dir: string, o: { restWs?: number; app?: string } = {})
     if (part >= 5) H.push(what);
     L.push(`${what}, walking ${w.layers} ${w.web ? "elements" : "layers"}${part >= 5 && !w.web ? `. Stalls say how much of them it was. probe:{match:["<layer or view name>"]} walks only those, probe:false none` : ""}`);
   }
-  if (s.after) {
-    const [a, b] = s.after, after = (100 * (b.ws - a.ws)) / (b.t - a.t);
-    const during = o.restWs ?? (s.from && s.to && s.to.t > s.from.t ? (100 * (s.to.ws - s.from.ws)) / (s.to.t - s.from.t) : NaN);
-    if (Number.isFinite(during) && Number.isFinite(after)) {
-      const d = during - after;
-      const line = `the window server used ${during.toFixed(0)}% of a core ${o.restWs === undefined ? "on average" : "at rest"} while filming, ${after.toFixed(0)}% right after: ${d >= NOISE ? `filming is about ${d.toFixed(0)} points of it` : `filming made no difference that can be told (under ${NOISE} points)`}`;
-      H.push(line); L.push(line);
-    }
-  }
+  if (o.film) { const line = filmingText(o.film, o.hz ?? 120); H.push(line); L.push(line); }
   if (s.from && s.to && s.to.t - s.from.t >= 0.3) {
     const len = s.to.t - s.from.t, by = Object.keys(s.to.eye).map((k) => [k, (100 * Math.max(0, s.to!.eye[k] - (s.from!.eye[k] ?? 0))) / len] as const).sort((x, y) => y[1] - x[1]), all = by.reduce((t, x) => t + x[1], 0);
     const line = `the-eye's own processes used ${all.toFixed(0)}% of a core`, most = by.filter((x) => x[1] >= 1).slice(0, 5).map(([k, x]) => `${k} ${x.toFixed(0)}%`).join(", ");

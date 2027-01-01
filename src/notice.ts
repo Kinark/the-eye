@@ -26,7 +26,7 @@ export type Said = { t: number; last: number; n: number; event: string; text: st
 export type Heard = { from: number; app: string; events: Said[] };
 
 /** One main-thread stall measured inside the app by the probe's watchdog (mach seconds). */
-import { selfCost } from "./cost.ts";
+import { filming, loadSelf, selfCost, type Filming } from "./cost.ts";
 import { howMany, shareOf } from "./stacks.ts";
 import { loadUnder, underLines, underTitle, whereLost, whoWasLate } from "./under.ts";
 
@@ -119,6 +119,47 @@ export function loadStalls(dir: string): Stalls | null {
   } catch { return null; }
 }
 
+/** Where the hand was while a button was down: [run clock s, x, y], one array per press, from the pointer's log. */
+export function loadDrags(dir: string, t0Mach: number): [number, number, number][][] {
+  const p = join(dir, "cursor.csv"), out: [number, number, number][][] = [];
+  if (!existsSync(p) || !t0Mach) return out;
+  let down = false;
+  for (const l of readFileSync(p, "utf8").split("\n").slice(1)) {
+    const c = l.split(",", 4);
+    if (c.length < 4) continue;
+    if (c[3] === "0") { down = false; continue; }
+    if (!down) out.push([]);
+    down = true;
+    out[out.length - 1].push([Number(c[0]) - t0Mach, Number(c[1]), Number(c[2])]);
+  }
+  return out;
+}
+/** The pointer is logged 50 to 60 times a second: what it did is known to within this (s). */
+const SAMPLED = 0.022;
+/**
+ * What the hand that held a button did while the picture stood still from `from` to `to`. "rested": it stopped as the
+ * picture stopped and went on as the picture went on, so the thing it holds stood because the hand did. A number: how
+ * far (pt) it went meanwhile, and what it holds did not follow. Nothing when no button was held, when neither is plain,
+ * and under 100ms: in two or three samples of the pointer a pause cannot be told.
+ */
+export function handDuring(drags: [number, number, number][][], from: number, to: number): "rested" | number | undefined {
+  const d = drags.find((v) => v[0][0] <= from + SAMPLED && v[v.length - 1][0] >= to - SAMPLED);
+  if (!d || to - from < 0.099) return undefined;
+  const same = (a: number[], b: number[]) => Math.hypot(a[1] - b[1], a[2] - b[2]) < 0.5;
+  let path = 0;
+  for (let i = 1; i < d.length; i++) if (d[i][0] > from && d[i][0] <= to) path += Math.hypot(d[i][1] - d[i - 1][1], d[i][2] - d[i - 1][2]);
+  // The thing trails the hand by what the app and the display take, so the hand's own pause lies a little earlier.
+  const LAG = 0.15;
+  for (let i = 0; i < d.length;) {
+    let j = i;
+    while (j + 1 < d.length && same(d[j + 1], d[i])) j++;
+    const a = d[i][0], b = d[j][0];
+    if (i > 0 && j + 1 < d.length && a >= from - LAG && a <= from + SAMPLED && b >= to - LAG && b <= to + SAMPLED && b - a >= 0.6 * (to - from)) return "rested";
+    i = j + 1;
+  }
+  return path >= Math.max(8, 30 * (to - from)) ? path : undefined; // a hand that creeps is not going anywhere
+}
+
 const median = (v: number[]) => { if (!v.length) return 0; const s = [...v].sort((a, b) => a - b); return s[s.length >> 1]; };
 const ms = (x: number) => `${x >= 100 ? x.toFixed(0) : x.toFixed(1)}ms`;
 const at = (t: number) => `${t.toFixed(2)}s`;
@@ -176,11 +217,23 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
   // begins is the opposite: the press is what hung it.
   const restedUntilInput = (from: number, to: number) => actions.some((x) => RESPONSIVE.has(x.op)
     && [x.t0, x.t1].some((τ) => τ >= from + 3 * period / 1000 && τ <= to + period / 1000));
+  const drags = o.dir ? loadDrags(o.dir, t0Mach) : [];
+  /** A picture that stood because the hand holding it did is at rest; one the hand went on without did not follow. */
+  const byHand = (from: number, to: number): string | undefined => {
+    const h = handDuring(drags, from, to);
+    if (h !== "rested") return h === undefined ? "" : `, while the hand went on ${pt(h)} with the button down: what it holds did not follow`;
+    const held = whyGap(stalls, t0Mach, from, to).find((w) => /blocked/.test(w));
+    P.push({ t: from, from, to, sev: 0, kind: "rest", text: `at rest ${ms((to - from) * 1000)} at ${at(from)}: the hand stood still with the button down, and the picture with it, so not a freeze${held ? ` (it may have gone on late: ${held})` : ""}` });
+    return undefined;
+  };
   const heard = o.dir ? loadSaid(o.dir, t0Wall) : null;
   const said = heard ? heard.events.filter((e) => inWin({ t: e.t } as Row)) : [];
   const under = o.dir ? loadUnder(o.dir, t0Wall, t0Mach) : null;
   /** The probe says what held the main thread; the root readings say whether it was the app or the window server. */
   const whyFroze = (from: number, to: number) => { const w = whyGap(stalls, t0Mach, from, to), late = under ? whoWasLate(under, from, to, period) : undefined; return late ? [...w, late] : w; };
+  // What the filming took from the window server, read off the half second after it stopped.
+  const bare = o.dir && !o.still_recording ? loadSelf(o.dir).unfilmed : undefined;
+  const film: Filming | undefined = under?.frames.length && bare && rows.length ? filming(under.frames, under.commits, rows[rows.length - 1].t, [bare[0] - t0Wall, bare[1] - t0Wall], 1000 / period) : undefined;
   const P: Percept[] = [];
   const key = a.extent_source === "top-anchored" ? (["aw", "ah"] as const) : (["w", "h"] as const);
   const dimName = ["width", "height"];
@@ -219,13 +272,14 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
     const gapMs = prevEnd ? (s.start_s - prevEnd.end) * 1000 : 0, startDir = Math.sign(v[Math.min(2, v.length - 1)] - v[0]);
     const starved = prevEnd !== null && fr[0].interval >= 2.9 * period
       && complete.every((r) => r.t <= prevEnd!.end + 1e-6 || r.t >= s.start_s - 1e-6 || r.interval >= 2.9 * period);
+    let hand: string | undefined;
     if (prevEnd && prevEnd.atSpeed && !s.rested_ms && starved && gapMs <= 1500 && !restedUntilInput(prevEnd.end, s.start_s)
-      && (prevEnd.dir === 0 || (prevEnd.d === d && prevEnd.dir === startDir))) {
+      && (prevEnd.dir === 0 || (prevEnd.d === d && prevEnd.dir === startDir)) && (hand = byHand(prevEnd.end, s.start_s)) !== undefined) {
       const why = whyFroze(prevEnd.end, s.start_s);
       // Certain when the edge carried on the same way, or when the app's own main thread was blocked right then.
       const sev = prevEnd.dir !== 0 || why.some((w) => /blocked/.test(w)) ? sevOf(gapMs) : 1;
       P.push({ t: prevEnd.end, from: prevEnd.end, to: s.start_s, sev, kind: "freeze",
-        text: `${word(sev)} ${ms(gapMs)} (${Math.round(gapMs / period)} refreshes) at ${at(prevEnd.end)}: motion ${si} stopped dead${prevEnd.dir ? ` at ${pt(prevEnd.value)}` : ""} and motion ${si + 1} carried on from there — one motion, torn in two`,
+        text: `${word(sev)} ${ms(gapMs)} (${Math.round(gapMs / period)} refreshes) at ${at(prevEnd.end)}: motion ${si} stopped dead${prevEnd.dir ? ` at ${pt(prevEnd.value)}` : ""} and motion ${si + 1} carried on from there${hand || " — one motion, torn in two"}`,
         why });
     }
 
@@ -252,11 +306,12 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
       // to the end of the motion is the motion ending; stillness that lasts until a press is rest.
       const resumed = fr.slice(i).find((x) => x.frac > thr || x.diff >= drift);
       if (!resumed || restedUntilInput(r.t - total / 1000, resumed.t)) continue;
+      const from = r.t - total / 1000, along = byHand(from, r.t);
+      if (along === undefined) continue;
       const jump = steps[i];
       const caught = jump >= 6 && jump > 3 * Math.max(steps[first - 1] ?? 0, steps[i + 1] ?? 0) ? `, then ${dimName[d]} jumped ${pt(jump)} to catch up (${pt(v[i])}→${pt(v[i + 1])})` : "";
-      const from = r.t - total / 1000;
       P.push({ t: from, from, to: r.t, sev, kind: "freeze",
-        text: `${word(sev)} ${ms(total)} (${Math.round(total / period)} refreshes) at ${at(from)}, ${Math.round((100 * (from - s.start_s)) / Math.max(1e-3, s.end_s - s.start_s))}% into ${name}${caught}`,
+        text: `${word(sev)} ${ms(total)} (${Math.round(total / period)} refreshes) at ${at(from)}, ${Math.round((100 * (from - s.start_s)) / Math.max(1e-3, s.end_s - s.start_s))}% into ${name}${caught}${along}`,
         why: whyFroze(from, r.t) });
     }
     {
@@ -271,7 +326,7 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
     const p95 = [...gaps].sort((x, y) => x - y)[Math.min(gaps.length - 1, Math.round(0.95 * (gaps.length - 1)))] ?? 0;
     const late = gaps.filter((g) => g >= 1.5 * cadence).length - frozeAt.size;
     // The app's code or what comes after it: read, not guessed, where the system's own readings cover the motion.
-    const lost = under ? whereLost(under, s, period) : undefined;
+    const lost = under ? whereLost(under, s, period, film) : undefined;
     const slowMotion = () => { const n = (a.refresh_hz - s.fps) * (s.end_s - s.start_s); if (lost && n > (short?.frames ?? 0)) short = { frames: n, short: lost.short, text: `${a.segments.length > 1 ? `${name}: ` : ""}${lost.text}` }; return lost ? [lost.text] : undefined; };
     if (cadence >= 1.7 * period && p95 <= 1.35 * cadence && gaps.length >= 8) {
       P.push({ t: s.start_s, sev: 1, kind: "low-rate", why: slowMotion(),
@@ -514,9 +569,7 @@ export function notice(rows: Row[], meta: Meta, a: Analysis, o: Options & { dir?
       ? `${heard.app || "the app"} told accessibility nothing while this happened (no value, focus, window, sheet, menu or announcement event): whatever the steps changed, assistive technology was not told` : undefined,
   } : undefined;
   const told = under ? underLines(under, a.segments, period) : [];
-  // The window server's load with nothing moving: what filming adds to it is only comparable at rest.
-  const still = (under?.cost ?? []).filter((c) => c.ws_cpu !== undefined && !a.segments.some((s) => c.t - c.ms / 1000 < s.end_s + 0.05 && c.t > s.start_s - 0.05)).map((c) => c.ws_cpu! / 10);
-  const cost = o.dir && !o.still_recording ? selfCost(o.dir, { app: stalls?.name, restWs: still.length >= 5 ? still.reduce((x, y) => x + y, 0) / still.length : undefined }) : null;
+  const cost = o.dir && !o.still_recording ? selfCost(o.dir, { app: stalls?.name, film, hz: 1000 / period }) : null;
   return { grade, verdict, percepts: P, said: toldOf, under: under && told.length ? [underTitle(under), ...told] : undefined, ...(short ? { lost: { text: short.text, short: short.short } } : {}), ...(cost ? { cost } : {}) };
 }
 

@@ -17,6 +17,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { filmingLost, loadSelf, type Filming } from "./cost.ts";
 
 const DTRACE = "/usr/sbin/dtrace", POWERMETRICS = "/usr/bin/powermetrics", LOG = "/usr/bin/log";
 const allowed = new Map<string, boolean>();
@@ -278,6 +279,9 @@ export function loadUnder(dir: string, t0Wall: number, t0Mach = 0): Readings | n
       upd: typeof o.upd === "number" && typeof prev.upd === "number" ? o.upd - prev.upd : undefined, vbl: o.vbl });
     prev = o;
   }
+  // The readers outlast the film by half a second, for its own cost (cost.ts): nothing of that is billed to the run.
+  const shut = (loadSelf(dir).unfilmed?.[0] ?? Infinity) - t0Wall;
+  r.vitals = r.vitals.filter((v) => v.t <= shut); r.cost = r.cost.filter((c) => c.t <= shut);
   if (r.vitals.length) { r.by.own.push("rusage"); if (r.vitals.some((v) => v.upd !== undefined || v.vbl)) r.by.own.push("SkyLight"); }
   return r.by.root.length || r.by.own.length ? r : null;
 }
@@ -368,7 +372,7 @@ export function whoWasLate(u: Readings, from: number, to: number, periodMs: numb
  * the app's code at all. What the app sent (commits), what of it the display showed (frames that carried a change of its
  * windows), what the recording caught. Nothing when the readings do not cover the motion or no frames are missing.
  */
-export function whereLost(u: Readings, s: { start_s: number; end_s: number; fps: number }, periodMs: number): { short: string; text: string } | undefined {
+export function whereLost(u: Readings, s: { start_s: number; end_s: number; fps: number }, periodMs: number, film?: Filming): { short: string; text: string } | undefined {
   const dur = s.end_s - s.start_s, hz = 1000 / periodMs, pad = periodMs / 1000;
   if (dur < 0.2 || !u.swaps.length || u.swaps[0] > s.start_s + 0.1 || u.swaps[u.swaps.length - 1] < s.end_s - 0.1 || s.fps >= 0.9 * hz) return undefined;
   const inside = (t: number) => t >= s.start_s && t <= s.end_s + pad;
@@ -384,9 +388,15 @@ export function whereLost(u: Readings, s: { start_s: number; end_s: number; fps:
   const missed = shown - s.fps >= 0.1 * hz ? `. The recording caught ${f(s.fps)}: what a person saw is nearer ${f(shown)}` : "";
   const before = hz - Math.min(hz, sent), after = Math.min(hz, sent) - shown;
   if (Math.max(before, after) < 0.1 * hz) return missed ? { short, text: `the app sent ${f(sent)} updates/s and ${what}${missed}` } : undefined;
-  if (after >= 2 * before) return { short: `${short}: lost in the window server`, text: `the app sent ${f(sent)} updates/s, ${what}: lost AFTER the app, in the window server, so not in the code that animates. What it has to draw is what costs there (size, blur, shadows, see-through layers)${missed}` };
+  // Where a frame was lost is not whose fault it was: the server draws what the app's code changed, and draws it once more to film it.
+  const render = median(u.frames.filter((x) => inside(x.t)).map((x) => x.render));
+  const dear = Number.isFinite(render) ? `, ${ms(render)} to draw each (a refresh is ${ms(periodMs)})` : "";
+  const filmed = filmingLost(film, hz) ? `FILMING IT IS PART OF THAT: ${f(film!.on!.fps)} frames/s with it, ${f(film!.off!.fps)} right after it stopped`
+    : film?.on ? `filming it took ${film.added >= 0.1 ? ms(film.added) : "nothing"} of each frame, read right after it stopped` : "it was filmed meanwhile, which takes frames too, and how many could not be read";
+  if (after >= 2 * before) return { short: `${short}: lost after the app${filmingLost(film, hz) ? ", part of it to the filming" : ""}`,
+    text: `the app sent ${f(sent)} updates/s, ${what}: lost AFTER the app, in the window server${dear}. That is where, not why: it draws whatever the app's updates change (how many layers and how large, glass, blur, shadows), so the app's code can still be the cause; ${filmed}${missed}` };
   if (before >= 2 * after) return { short: `the app sent only ${f(sent)} updates/s`, text: `the app itself sent only ${f(sent)} updates/s of ${f(hz)}, and ${what}: lost IN the app, before the window server${missed}` };
-  return { short: `${short}: lost on both sides`, text: `the app sent ${f(sent)} updates/s of ${f(hz)}, ${what}: lost on BOTH sides, in the app and in the window server after it${missed}` };
+  return { short: `${short}: lost on both sides`, text: `the app sent ${f(sent)} updates/s of ${f(hz)}, ${what}: lost on BOTH sides, in the app and in the window server after it${dear}; ${filmed}${missed}` };
 }
 
 /** The readings told against the motions: commits and frames while moving, where the app's time went, and what moving cost. */
